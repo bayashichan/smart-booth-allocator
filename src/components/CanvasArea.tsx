@@ -2714,9 +2714,29 @@ export default function CanvasArea({
                                     throw new Error(err.error || '解析失敗');
                                 }
                                 const data = await res.json();
-                                const newObstacles = Array.isArray(data) ? data : (data.obstacles || []);
+                                const raw: { id: string; type: 'wall' | 'column'; x: number; y: number; width: number; height: number }[] =
+                                    Array.isArray(data) ? data : (data.obstacles || []);
+                                // 画像に対する千分率 → 下絵の置き場所・縮尺・回転を反映して会場のマス目に直す
+                                const imgW = bgImage.width * bgConfig.scaleX;
+                                const imgH = bgImage.height * bgConfig.scaleY;
+                                const rad = (bgConfig.rotation * Math.PI) / 180;
+                                const cos = Math.cos(rad), sin = Math.sin(rad);
+                                const newObstacles: Obstacle[] = raw.map(o => {
+                                    const lx = (o.x / 1000) * imgW, ly = (o.y / 1000) * imgH;
+                                    const px = bgConfig.x + lx * cos - ly * sin;
+                                    const py = bgConfig.y + lx * sin + ly * cos;
+                                    return {
+                                        id: o.id,
+                                        type: o.type,
+                                        x: px / GRID_SIZE,
+                                        y: py / GRID_SIZE,
+                                        width: Math.max(0.1, ((o.width / 1000) * imgW) / GRID_SIZE),
+                                        height: Math.max(0.1, ((o.height / 1000) * imgH) / GRID_SIZE),
+                                        rotation: bgConfig.rotation,
+                                    };
+                                });
                                 onObstaclesChange([...obstacles, ...newObstacles]);
-                                alert(`${newObstacles.length}個のオブジェクトを検出しました`);
+                                alert(`${newObstacles.length}個の壁・柱を検出しました。位置がずれている物は選んで直すか、消してください。`);
                             } catch (err: any) {
                                 alert(`エラー: ${err.message || 'エラーが発生しました'}`);
                             }

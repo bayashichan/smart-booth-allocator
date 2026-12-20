@@ -11,23 +11,21 @@ const VENUE_ANALYSIS_PROMPT = `
 
 出力は以下のJSON配列形式のみで返してください（説明文やMarkdownコードブロック不要）:
 [
-  { "type": "wall",   "x": number, "y": number, "width": number, "height": number, "rotation": 0 },
-  { "type": "column", "x": number, "y": number, "width": number, "height": number, "rotation": 0 }
+  { "type": "wall",   "x": number, "y": number, "width": number, "height": number },
+  { "type": "column", "x": number, "y": number, "width": number, "height": number }
 ]
 
-グリッド仕様:
-- 会場全体を 50×50 グリッドにマッピングする
-- x は水平方向 (0 が左端、50 が右端)
-- y は垂直方向 (0 が上端、50 が下端)
-- width / height はグリッド単位の整数値
-- すべての値は 0〜50 の整数
+座標の決まり:
+- 画像そのものの左上を (0,0)、右下を (1000,1000) とする千分率の座標で答える
+- x, width は画像の横幅に対する千分率、y, height は画像の縦幅に対する千分率
+- x, y はその物の左上の角
+- すべて 0〜1000 の整数
 
 検出ルール:
-- 外壁・内壁・間仕切りは type: "wall" として検出する
-- 柱・構造物は type: "column" として検出する
-- 廊下・通路は壁で挟まれた空白として扱い、壁を検出する
-- 細かいテキスト・装飾は無視する
-- 画像の縦横比を考慮してグリッドに正確にマッピングする
+- 外壁・内壁・間仕切りは type: "wall"、柱・構造物は type: "column"
+- 壁は細長い長方形として、線の太さをそのまま幅・高さにする
+- 柱は実際の大きさの長方形にする
+- 文字・寸法線・矢印・家具・装飾は無視する
 
 必ず有効なJSONのみ返してください。
 `;
@@ -142,14 +140,21 @@ export async function POST(req: NextRequest) {
         }
 
         // IDを付与
-        const obstacles = rawObstacles.map((obs: any, index: number) => ({
-            ...obs,
-            id: `ai-obs-${Date.now()}-${index}`,
-            rotation: obs.rotation || 0,
-        }));
+        // 画像に対する千分率で返す。会場上の位置への変換は、下絵の置き場所を知っている画面側で行う。
+        const clamp = (v: unknown) => Math.min(1000, Math.max(0, Number(v) || 0));
+        const obstacles = rawObstacles
+            .filter((obs: any) => obs && (obs.type === 'wall' || obs.type === 'column'))
+            .map((obs: any, index: number) => ({
+                id: `ai-obs-${Date.now()}-${index}`,
+                type: obs.type,
+                x: clamp(obs.x), y: clamp(obs.y),
+                width: clamp(obs.width), height: clamp(obs.height),
+            }))
+            .filter((o: any) => o.width > 0 && o.height > 0);
 
         return NextResponse.json({
             provider: resolvedProvider,
+            unit: 'permille',
             obstacles,
         });
 
