@@ -85,10 +85,14 @@ export default function BoothUnit({
     const widthPx  = mmToPx(widthMm);
     const heightPx = mmToPx(depthMm);
 
-    const colors = resolveBoothColors(data, categoryColors);
+    const colors = data.isEmptySlot
+        ? { stroke: '#94a3b8', fill: '#f8fafc', text: '#64748b' }
+        : resolveBoothColors(data, categoryColors);
     const label = data.seatNumber ? data.seatNumber : data.name;
     const detail = staffDetail(data);
-    const displayText = drawingMode === 'customer'
+    const displayText = data.isEmptySlot
+        ? `${data.seatNumber ?? ''}\n空き${drawingMode === 'staff' && data.boothType ? `\n${data.boothType}` : ''}`.trim()
+        : drawingMode === 'customer'
         ? (drawing.guideNumberOnly || !data.seatNumber ? label : `${data.seatNumber}\n${data.name}`)
         : [data.seatNumber ? `${data.seatNumber} ${data.name}` : data.name, detail].filter(Boolean).join('\n');
     // ブース個別の指定があればそちらを優先する
@@ -142,7 +146,7 @@ export default function BoothUnit({
                 fill={colors.fill}
                 stroke={strokeColor}
                 strokeWidth={isSelected || isColliding ? 3 : 2}
-                dash={isColliding && !isSelected ? [6, 3] : undefined}
+                dash={isColliding && !isSelected ? [6, 3] : data.isEmptySlot ? [5, 4] : undefined}
                 cornerRadius={2}
             />
             <Text

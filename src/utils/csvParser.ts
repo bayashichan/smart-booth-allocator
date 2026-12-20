@@ -124,6 +124,12 @@ const parseWall = (wallRaw: string, sizeRaw: string): boolean => {
     return /壁/.test(wall) || /壁/.test(normalize(sizeRaw));
 };
 
+/** 席タイプの表記を整える（「（壁側希望）」などの併記は外す） */
+export const parseBoothType = (raw: string): string | undefined => {
+    const s = normalize(raw).replace(/[（(][^）)]*[）)]/g, '').replace(/\s+/g, '').trim();
+    return s || undefined;
+};
+
 /** 電源の希望。「不要」「なし」は false、それ以外で中身があれば true とみなす */
 export const parsePower = (raw: string): boolean => {
     const s = normalize(raw);
@@ -273,6 +279,7 @@ export const buildBooths = (rows: string[][], mapping: ColumnMapping): Booth[] =
                 name: name || `出展者 ${index + 1}`,
                 seatNumber: seatNumber || undefined,
                 size: parseSize(sizeRaw),
+                boothType: parseBoothType(sizeRaw),
                 category: parseCategory(get(row, 'category')),
                 preferences: {
                     wall: parseWall(get(row, 'wall'), sizeRaw),
@@ -409,6 +416,7 @@ export const mergeBooths = (
             fillColor: prev.fillColor,
             textColor: prev.textColor,
             preferences: { ...prev.preferences, wall: row.preferences.wall, power: row.preferences.power },
+            isEmptySlot: false,
         };
     });
 

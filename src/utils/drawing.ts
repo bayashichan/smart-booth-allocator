@@ -63,23 +63,26 @@ export const boothLabel = (b: Booth) => b.seatNumber || b.name;
 export interface ListRow { key: string; number: string; text: string; boothId?: string }
 
 export const buildListRows = (booths: Booth[], drawingMode: DrawingMode, outlets: Outlet[]): { rows: ListRow[]; summary: string[] } => {
-    const sorted = [...booths].sort((a, b) => naturalCompare(a.seatNumber ?? a.name, b.seatNumber ?? b.name));
+    const shown = drawingMode === 'staff' ? booths : booths.filter(b => !b.isEmptySlot);
+    const sorted = [...shown].sort((a, b) => naturalCompare(a.seatNumber ?? a.name, b.seatNumber ?? b.name));
     const rows = sorted.map(b => ({
         key: b.id,
         boothId: b.id,
         number: b.seatNumber ?? '',
-        text: drawingMode === 'staff'
+        text: b.isEmptySlot ? '（空き）' : drawingMode === 'staff'
             ? [b.name, staffDetail(b)].filter(Boolean).join('  ')
             : b.name,
     }));
     if (drawingMode !== 'staff') return { rows, summary: [] };
 
+    booths = booths.filter(b => !b.isEmptySlot);
+    const empty = shown.length - booths.length;
     const chairs = booths.reduce((s, b) => s + (b.chairs ?? 0), 0);
     const power  = booths.filter(b => b.preferences.power).length;
     const optionCounts = new Map<string, number>();
     booths.forEach(b => b.options?.forEach(o => optionCounts.set(o, (optionCounts.get(o) ?? 0) + 1)));
     const summary = [
-        `ブース ${booths.length}  /  椅子 合計${chairs}脚`,
+        `ブース ${booths.length}${empty ? `（空席 ${empty}）` : ''}  /  椅子 合計${chairs}脚`,
         `電源が必要 ${power}ブース  /  コンセント ${outlets.length}か所`,
         ...[...optionCounts.entries()].map(([k, v]) => `${k} × ${v}`),
     ];

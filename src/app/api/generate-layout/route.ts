@@ -1,69 +1,58 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { GoogleGenerativeAI } from '@google/generative-ai';
-import { Booth } from '@/types/layout';
+import { generateJson } from '@/lib/aiJson';
 
-// APIキーは環境変数から取得 (後ほど設定)
-const API_KEY = process.env.GEMINI_API_KEY || '';
-const genAI = new GoogleGenerativeAI(API_KEY);
-
+/**
+ * AI に1件ずつ位置を決めてもらう「自由配置」。
+ * 返ってきた位置はクライアント側で重なり・はみ出しを直してから反映する。
+ */
 export async function POST(req: NextRequest) {
-    if (!API_KEY) {
-        return NextResponse.json({ error: 'API Key not configured' }, { status: 500 });
-    }
-
     try {
         const body = await req.json();
-        const { booths, obstacles, entrances, width, height } = body;
+        const { booths, obstacles, entrances, outlets, width, height, gridUnitMm, aisleMm, instruction } = body ?? {};
+        if (!Array.isArray(booths) || booths.length === 0) {
+            return NextResponse.json({ error: '配置する出展者がいません' }, { status: 400 });
+        }
+        const unit = Number(gridUnitMm) || 450;
+        const aisleGrids = Math.max(1, Math.round((Number(aisleMm) || 1800) / unit));
 
-        // AIへの入力プロンプト構築
-        const prompt = `
-    You are an expert event layout designer.
-    Optimize the booth layout for an event venue.
+        const prompt = `You are an expert event layout designer for Japanese markets / spiritual & healing fairs.
+Place every booth on a grid map of the venue. Coordinates are grid cells (1 cell = ${unit}mm).
 
-    # Venue Config
-    - Width: ${width} grids
-    - Height: ${height} grids
-    - Obstacles (Walls/Columns): ${JSON.stringify(obstacles)}
-    - Entrances (doorways; keep them clear so visitors can walk in): ${JSON.stringify(entrances ?? [])}
+# Venue
+- Size: ${width} x ${height} cells (x: 0..${width}, y: 0..${height}; y=0 is the top wall)
+- Obstacles (walls/columns, never overlap): ${JSON.stringify(obstacles ?? [])}
+- Entrances (keep at least ${aisleGrids} cells clear in front): ${JSON.stringify(entrances ?? [])}
+- Power outlets (points): ${JSON.stringify(outlets ?? [])}
 
-    # Input Booths
-    ${JSON.stringify(booths.map((b: Booth) => ({
-            id: b.id,
-            name: b.name,
-            size: b.size,
-            category: b.category,
-            preferences: b.preferences
-        })))}
+# Booths
+w,h = footprint in cells when rotation is 0 or 180. For rotation 90 or 270, w and h swap.
+(x, y) is always the top-left corner of the rotated footprint.
+${JSON.stringify(booths)}
 
-    # Rules
-    1. "wall: true" preference booths MUST be placed along the outer edges or near obstacles.
-    2. Group similar "categories" together (e.g., place "Food" booths near each other).
-    3. Ensure at least 3 grids of aisle space between booths.
-    4. Do not overlap with obstacles, entrances, or other booths.
-    5. Never block an entrance: leave at least 2 grids of open space in front of each entrance, and place booths with "nearEntrance: true" close to one (without blocking it).
-    6. Booth orientation (rotation) can be 0, 90, 180, 270.
-    7. CRITICAL: All booths MUST be placed strictly within the venue bounds (0 <= x < ${width} and 0 <= y < ${height}). Do NOT place any booth outside this area.
+# Rules
+1. Booths must stay inside the venue and must not overlap each other, obstacles or entrances.
+2. Keep aisles of at least ${aisleGrids} cells (${aisleMm || 1800}mm) where visitors walk. Tables may touch side by side to form rows or "ロの字" (rectangular ring) islands.
+3. "power": true booths go as close as possible to a power outlet.
+4. "wall": true booths go along the outer walls, back to the wall.
+5. Group booths of the same category together unless the organizer says otherwise.
+6. Leave about 900mm behind each table for the exhibitor's chair.
+7. Follow the organizer's instruction below with highest priority.
 
-    # Output Format
-    Return ONLY a valid JSON array of objects. No markdown formatting.
-    [{ "id": "booth_id", "x": number, "y": number, "rotation": number }]
-    `;
+# Organizer's instruction (Japanese)
+${instruction || '（特になし。見やすく回遊しやすい配置にしてください）'}
 
-        // モデル名を環境変数から取得 (デフォルト: gemini-flash-latest)
-        // ユーザー指定により動的に変更可能だが、基本はこのエイリアスを使用
-        const modelName = process.env.GEMINI_MODEL_NAME || 'gemini-flash-latest';
-        const model = genAI.getGenerativeModel({ model: modelName });
-        const result = await model.generateContent(prompt);
-        const response = await result.response;
-        const text = response.text();
+# Output JSON only
+{ "placements": [{ "id": "booth id", "x": number, "y": number, "rotation": 0 | 90 | 180 | 270 }], "explanation": "日本語で2〜3文、どういう考えで並べたか" }`;
 
-        // Markdownのコードブロック記法などを除去してJSONパース
-        const jsonStr = text.replace(/```json/g, '').replace(/```/g, '').trim();
-        const layoutData = JSON.parse(jsonStr);
+        type Raw = { placements?: { id: string; x: number; y: number; rotation?: number }[]; explanation?: string } | { id: string }[];
+        const raw = await generateJson<Raw>(prompt);
+        const placements = Array.isArray(raw) ? raw : (raw.placements ?? []);
+        const explanation = Array.isArray(raw) ? '' : (raw.explanation ?? '');
 
-        return NextResponse.json(layoutData);
+        return NextResponse.json({ placements, explanation });
     } catch (error) {
-        console.error('Gemini API Error:', error);
-        return NextResponse.json({ error: 'Failed to generate layout' }, { status: 500 });
+        console.error('generate-layout error:', error);
+        const msg = error instanceof Error ? error.message : 'AI配置に失敗しました';
+        return NextResponse.json({ error: msg }, { status: 500 });
     }
 }

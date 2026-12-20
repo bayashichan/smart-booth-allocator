@@ -32,6 +32,7 @@ import {
     staffDetail,
 } from '@/utils/drawing';
 import { VALID_CATEGORIES } from '@/utils/csvParser';
+import { assignToSlot, vacateSlot, seatTypeKey } from '@/utils/template';
 import {
     getBoothSizeMm,
     getBoothGridBounds,
@@ -524,13 +525,15 @@ export default function CanvasArea({
             const { width: widthMm, depth: depthMm } = getBoothSizeMm(bo, dims);
             const w = (widthMm / dims.gridUnitMm) * GRID_SIZE;
             const h = (depthMm / dims.gridUnitMm) * GRID_SIZE;
-            const colors = resolveBoothColors(bo, categoryColors);
+            const colors = bo.isEmptySlot
+                ? { stroke: '#94a3b8', fill: '#f8fafc', text: '#64748b' }
+                : resolveBoothColors(bo, categoryColors);
             const rot = bo.rotation || 0;
             const table = getBoothRectOffset(rot, w, h);
             const mmPx = (mm: number) => (mm / dims.gridUnitMm) * GRID_SIZE;
             const r = getDisplayRect({ x: table.x, y: table.y, w, h }, drawingMode, drawing, mmPx(drawing.chairDepthMm));
             const detail = staffDetail(bo);
-            const lines = drawingMode === 'customer'
+            const lines = bo.isEmptySlot ? [bo.seatNumber ?? '', '空き'] : drawingMode === 'customer'
                 ? (drawing.guideNumberOnly || !bo.seatNumber ? [bo.seatNumber || bo.name] : [bo.seatNumber, bo.name])
                 : [bo.seatNumber ? `${bo.seatNumber} ${bo.name}` : bo.name, detail].filter(Boolean);
             const baseSize = bo.fontSize ?? seatFontSize;
@@ -2080,7 +2083,59 @@ export default function CanvasArea({
             </div>
 
             {/* ── 選択中ブースのパネル ──────────────────────────────────── */}
-            {selectedBooth && selectedBoothIds.size <= 1 && mode === 'booth' && (
+            {/* ── 空席パネル: ここに誰を置くか選ぶ ───────────────────────── */}
+            {selectedBooth?.isEmptySlot && selectedBoothIds.size <= 1 && mode === 'booth' && (() => {
+                const type = seatTypeKey(selectedBooth);
+                const waiting = booths.filter(b => !b.isEmptySlot && b.isPlaced === false);
+                const same  = waiting.filter(b => seatTypeKey(b) === type);
+                const other = waiting.filter(b => seatTypeKey(b) !== type);
+                const assign = (exId: string) => {
+                    onBoothsChange(assignToSlot(booths, selectedBooth.id, exId));
+                };
+                const btn = (b: Booth, dim: boolean) => (
+                    <button key={b.id} onClick={() => assign(b.id)}
+                        className={`px-2.5 py-2 rounded-lg border text-xs text-left max-w-full truncate ${dim ? 'border-gray-200 bg-white text-gray-500' : 'border-sky-300 bg-sky-50 text-gray-900 active:bg-sky-100'}`}>
+                        {b.preferences.power ? '⚡' : ''}{b.preferences.wall ? '🧱' : ''}{b.name}
+                        <span className="text-[10px] text-gray-400 ml-1">{b.category}{dim ? `・${seatTypeKey(b)}` : ''}</span>
+                    </button>
+                );
+                return (
+                    <div className={panelClass}>
+                        <div className="flex justify-between items-center mb-2 border-b pb-2">
+                            <h3 className="font-bold text-gray-900 truncate">空席 {selectedBooth.seatNumber}</h3>
+                            <button onClick={() => { setSelectedBoothId(null); setSelectedBoothIds(new Set()); }}
+                                className="w-8 h-8 shrink-0 text-gray-400 active:text-gray-700">✕</button>
+                        </div>
+                        <p className="text-xs text-gray-600 mb-2">
+                            席タイプ: <b>{type}</b>{selectedBooth.slotZone === 'wall' ? '（壁沿い）' : '（島）'}<br />
+                            ここに置く出展者をタップしてください。
+                        </p>
+                        {waiting.length === 0 ? (
+                            <p className="text-xs text-gray-400">未配置の出展者がいません。シートを読み込むと選べます。</p>
+                        ) : (
+                            <div className="flex flex-col gap-1.5 max-h-[30vh] lg:max-h-[45vh] overflow-y-auto">
+                                {same.map(b => btn(b, false))}
+                                {other.length > 0 && <p className="text-[10px] text-gray-400 mt-1">別の席タイプ</p>}
+                                {other.map(b => btn(b, true))}
+                            </div>
+                        )}
+                        <div className="grid grid-cols-2 gap-2 mt-3">
+                            <button onClick={rotateSelectedBooths}
+                                className="py-2.5 bg-blue-50 active:bg-blue-100 text-blue-700 rounded-lg text-sm font-medium">⟳ 90度回転</button>
+                            <button onClick={deleteSelectedBooths}
+                                className="py-2.5 bg-red-50 active:bg-red-100 text-red-700 rounded-lg text-sm font-medium">🗑 この席を削除</button>
+                        </div>
+                        <div className="mt-2">
+                            <label className="text-xs text-gray-700 block mb-1">席番号</label>
+                            <input type="text" value={selectedBooth.seatNumber || ''}
+                                onChange={(e) => updateBooth(selectedBooth.id, { seatNumber: e.target.value || undefined }, `booth-seat-${selectedBooth.id}`)}
+                                className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
+                        </div>
+                    </div>
+                );
+            })()}
+
+            {selectedBooth && !selectedBooth.isEmptySlot && selectedBoothIds.size <= 1 && mode === 'booth' && (
                 <div className={panelClass}>
                     <div className="flex justify-between items-center mb-2 border-b pb-2">
                         <h3 className="font-bold text-gray-900 truncate">{selectedBooth.name}</h3>
@@ -2248,6 +2303,11 @@ export default function CanvasArea({
                             <button onClick={unplaceSelectedBooths}
                                 className="py-2.5 bg-amber-50 active:bg-amber-100 text-amber-700 rounded-lg text-sm font-medium">
                                 ⇩ 未配置に戻す
+                            </button>
+                            <button onClick={() => onBoothsChange(vacateSlot(booths, selectedBooth.id))}
+                                title="席はそのまま残し、出展者だけを未配置に戻します"
+                                className="py-2.5 bg-slate-50 active:bg-slate-100 text-slate-700 rounded-lg text-xs font-medium">
+                                ◻ 空席にする
                             </button>
                             {selectedBooth.sizeMm && (
                                 <button

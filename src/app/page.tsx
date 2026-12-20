@@ -33,6 +33,9 @@ import {
 } from '@/utils/csvParser';
 import { autoLayout } from '@/utils/layoutAlgorithm';
 import NumberField from '@/components/NumberField';
+import LayoutWizard, { type WizardSettings } from '@/components/LayoutWizard';
+import { generateTemplate, assignSlots, repairLayout } from '@/utils/template';
+import { getBoothSizeMm, getObstacleGridBounds, getEntranceGridBounds } from '@/utils/boothGeometry';
 
 /** 大きな配列でも落ちないよう分割して base64 化する */
 function bytesToBase64(bytes: Uint8Array): string {
@@ -141,6 +144,8 @@ export default function Home() {
   const [drawing, setDrawing] = useState<DrawingSettings>(DEFAULT_DRAWING);
   const [drawingMode, setDrawingMode] = useState<DrawingMode>('staff');
   const [layoutTitle, setLayoutTitle] = useState('');
+  const [isWizardOpen, setIsWizardOpen] = useState(false);
+  const [wizardSettings, setWizardSettings] = useState<WizardSettings | undefined>(undefined);
 
   const [shareUrl, setShareUrl] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -511,32 +516,94 @@ export default function Home() {
     setBooths(autoLayout(booths, layoutRows, layoutCols, dims));
   };
 
-  // ─── AI 自動配置 ──────────────────────────────────────────────────────────
-  const handleAiLayout = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const response = await fetch('/api/generate-layout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ booths, obstacles, entrances, width: layoutCols, height: layoutRows }),
-      });
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        throw new Error(err.error || 'AI配置に失敗しました');
-      }
-      const layoutData = await response.json();
-      const newBooths = booths.map(b => {
-        const ai = layoutData.find((r: { id: string }) => r.id === b.id);
-        return ai ? { ...b, x: ai.x, y: ai.y, rotation: ai.rotation || 0, isPlaced: true } : b;
-      });
-      snapshot();
-      setBooths(newBooths);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'エラーが発生しました');
-    } finally {
-      setLoading(false);
+  // ─── 配置テンプレート（空席の枠を作る → 割り当て） ─────────────────────
+  const venueForLayout = { cols: layoutCols, rows: layoutRows, obstacles, entrances };
+
+  const handleCreateTemplate = (settings: WizardSettings) => {
+    setWizardSettings(settings);
+    const res = generateTemplate(booths, venueForLayout, dims, settings.template);
+    let next = res.booths;
+    let msg = `空席を作りました（壁沿い ${res.wallSlots}席 / ロの字島 ${res.islandCount}つ・${res.islandSlots}席）。`;
+    if (res.overflow) msg += ` 会場に入りきらない ${res.overflow}席は未配置です。通路幅や島の形を見直してください。`;
+    if (settings.autoAssign) {
+      const a = assignSlots(next, outlets, dims, settings.assign);
+      next = a.booths;
+      msg += ` ${a.assigned}人を割り当てました。`;
+      if (a.left) msg += ` 席が足りず ${a.left}人が未配置です。`;
+    } else {
+      msg += ' 席をタップして、誰を置くか選んでください。';
     }
+    snapshot();
+    setBooths(next);
+    setNotice(msg);
+    setIsWizardOpen(false);
+  };
+
+  const handleAssignOnly = (settings: WizardSettings) => {
+    setWizardSettings(settings);
+    const a = assignSlots(booths, outlets, dims, settings.assign);
+    snapshot();
+    setBooths(a.booths);
+    setNotice(`${a.assigned}人を空席に割り当てました。${a.left ? ` ${a.left}人は合う席が無く未配置です。` : ''}`);
+    setIsWizardOpen(false);
+  };
+
+  // ─── AI 自由配置（重なりはアプリ側で直す） ─────────────────────────────
+  const handleAiFree = async (instruction: string, aisleMm: number): Promise<string> => {
+    setError('');
+    const target = booths.filter(b => !b.isEmptySlot);
+    const response = await fetch('/api/generate-layout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instruction,
+        aisleMm,
+        width: layoutCols,
+        height: layoutRows,
+        gridUnitMm: dims.gridUnitMm,
+        obstacles: obstacles.map(o => {
+          const r = getObstacleGridBounds(o);
+          return { x: r.x, y: r.y, w: r.w, h: r.h, type: o.type };
+        }),
+        entrances: entrances.map(e => {
+          const r = getEntranceGridBounds(e);
+          return { x: r.x, y: r.y, w: r.w, h: r.h };
+        }),
+        outlets: outlets.map(o => ({ x: o.x, y: o.y })),
+        booths: target.map(b => {
+          const { width, depth } = getBoothSizeMm(b, dims);
+          return {
+            id: b.id, name: b.name, seat: b.seatNumber, category: b.category, type: b.boothType,
+            w: Math.round((width / dims.gridUnitMm) * 100) / 100,
+            h: Math.round((depth / dims.gridUnitMm) * 100) / 100,
+            wall: b.preferences.wall, power: !!b.preferences.power,
+            nearEntrance: !!b.preferences.nearEntrance, chairs: b.chairs,
+          };
+        }),
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'AI配置に失敗しました');
+    const list: { id: string; x: number; y: number; rotation?: number }[] = data.placements ?? [];
+    const byId = new Map(list.map(p => [p.id, p]));
+    const rot = (r?: number): Booth['rotation'] => ([0, 90, 180, 270].includes(Number(r)) ? Number(r) : 0) as Booth['rotation'];
+    // AI 配置では空席の枠は使わないので外す
+    const placed = target.map(b => {
+      const p = byId.get(b.id);
+      return p && Number.isFinite(p.x) && Number.isFinite(p.y)
+        ? { ...b, x: Math.round(p.x * 2) / 2, y: Math.round(p.y * 2) / 2, rotation: rot(p.rotation), isPlaced: true }
+        : { ...b, isPlaced: false };
+    });
+    const fixed = repairLayout(placed, venueForLayout, dims);
+    snapshot();
+    setBooths(fixed.booths);
+    const parts = [data.explanation || 'AIが配置しました。'];
+    if (fixed.moved) parts.push(`重なり・はみ出しのあった ${fixed.moved}件は近くの空いている場所へ移しました。`);
+    const unplaced = fixed.booths.filter(b => b.isPlaced === false).length;
+    if (unplaced) parts.push(`${unplaced}件は置き場所が無く未配置です。`);
+    const msg = parts.join('\n');
+    setNotice(msg.split('\n')[0]);
+    return msg;
   };
 
   // ─── 共有URLを作る ────────────────────────────────────────────────────────
@@ -656,9 +723,9 @@ export default function Home() {
             <button onClick={handleAutoLayout} className={`${actionBtn} bg-purple-600 text-white active:bg-purple-700`}>
               自動配置
             </button>
-            <button onClick={handleAiLayout} disabled={loading}
-              className={`${actionBtn} bg-gradient-to-r from-indigo-500 to-pink-500 text-white disabled:opacity-60`}>
-              ✨ AI配置
+            <button onClick={() => setIsWizardOpen(true)}
+              className={`${actionBtn} bg-gradient-to-r from-indigo-500 to-pink-500 text-white`}>
+              ✨ 配置をつくる
             </button>
             <button onClick={handleShare} disabled={isSaving}
               className={`${actionBtn} bg-blue-600 text-white active:bg-blue-700 disabled:opacity-60`}>
@@ -964,6 +1031,24 @@ export default function Home() {
             </p>
           </div>
         </div>
+      )}
+
+      {/* ── 配置をつくる（テンプレート＋AI） ─────────────────────────── */}
+      {isWizardOpen && (
+        <LayoutWizard
+          booths={booths}
+          obstacles={obstacles}
+          entrances={entrances}
+          outlets={outlets}
+          venueCols={layoutCols}
+          venueRows={layoutRows}
+          dims={dims}
+          initial={wizardSettings}
+          onCreate={handleCreateTemplate}
+          onAssignOnly={handleAssignOnly}
+          onAiFree={handleAiFree}
+          onClose={() => setIsWizardOpen(false)}
+        />
       )}
 
       {/* ── 共有URL モーダル ─────────────────────────────────────────── */}

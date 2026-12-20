@@ -13,6 +13,9 @@ export interface Booth {
     nearEntrance?: boolean;
     power?: boolean; // 電源（コンセント）が必要
   };
+  boothType?: string;    // 席タイプ（シートの表記。例: ボディケアブース大・オープンブース）
+  isEmptySlot?: boolean; // テンプレートで作った「まだ誰も入っていない席」
+  slotZone?: 'wall' | 'island'; // テンプレートで作った席の場所（壁沿い / 島）
   chairs?: number;       // 必要な椅子の数
   options?: string[];    // 申込オプション（延長コード・パーテーションなど）
   note?: string;         // スタッフ向けメモ
