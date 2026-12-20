@@ -37,6 +37,8 @@ interface Props {
     onCreate: (settings: WizardSettings) => void;
     onAssignOnly: (settings: WizardSettings) => void;
     onAiFree: (instruction: string, aisleMm: number) => Promise<string | void>;
+    /** メモ・ラフ図（と言葉の指示）の並べ方で空席を作る */
+    onSketch: (image: string | null, instruction: string, settings: WizardSettings) => Promise<void>;
     onClose: () => void;
 }
 
@@ -48,14 +50,46 @@ const EXAMPLES = [
 
 export default function LayoutWizard({
     booths, obstacles, entrances, outlets, venueCols, venueRows, dims,
-    initial, onCreate, onAssignOnly, onAiFree, onClose,
+    initial, onCreate, onAssignOnly, onAiFree, onSketch, onClose,
 }: Props) {
     const groups = useMemo(() => groupSeatTypes(booths, dims), [booths, dims]);
     const [template, setTemplate] = useState<TemplateOptions>(initial?.template ?? DEFAULT_TEMPLATE_OPTIONS);
     const [assign, setAssign] = useState<AssignOptions>(initial?.assign ?? DEFAULT_ASSIGN_OPTIONS);
     const [autoAssign, setAutoAssign] = useState(initial?.autoAssign ?? true);
     const [instruction, setInstruction] = useState('');
-    const [aiBusy, setAiBusy] = useState<'' | 'propose' | 'free'>('');
+    const [aiBusy, setAiBusy] = useState<'' | 'propose' | 'free' | 'sketch'>('');
+    const [sketch, setSketch] = useState<string | null>(null);
+
+    /** メモの写真は大きいので、長辺 1600px の JPEG に縮めてから持つ */
+    const loadSketch = (file: File) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+            const img = new window.Image();
+            img.onload = () => {
+                const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+                const c = document.createElement('canvas');
+                c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+                const ctx = c.getContext('2d');
+                if (!ctx) return;
+                ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+                ctx.drawImage(img, 0, 0, c.width, c.height);
+                setSketch(c.toDataURL('image/jpeg', 0.88));
+            };
+            img.src = reader.result as string;
+        };
+        reader.readAsDataURL(file);
+    };
+
+    const askSketch = async () => {
+        setAiBusy('sketch'); setAiError(''); setAiMessage('');
+        try {
+            await onSketch(sketch, instruction, settings());
+        } catch (e) {
+            setAiError(e instanceof Error ? e.message : 'メモからの配置に失敗しました');
+        } finally {
+            setAiBusy('');
+        }
+    };
     const [aiMessage, setAiMessage] = useState('');
     const [aiError, setAiError] = useState('');
 
@@ -172,10 +206,39 @@ export default function LayoutWizard({
                                 {aiBusy === 'free' ? '配置中…' : 'AIに自由に並べてもらう'}
                             </button>
                         </div>
+                        {/* メモ・ラフ図 */}
+                        <div className="rounded border border-dashed border-indigo-300 bg-white p-2 space-y-2">
+                            <p className="text-[11px] font-semibold text-indigo-800">📝 手書きメモ・ラフ図から並べ方を読み取る</p>
+                            <div className="flex items-center gap-2">
+                                {sketch ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img src={sketch} alt="読み込んだメモ" className="w-16 h-16 object-contain border rounded bg-gray-50 shrink-0" />
+                                ) : (
+                                    <div className="w-16 h-16 border rounded bg-gray-50 shrink-0 flex items-center justify-center text-[10px] text-gray-400">未選択</div>
+                                )}
+                                <div className="flex-1 min-w-0 flex flex-col gap-1">
+                                    <label className="h-9 px-3 rounded-lg border border-indigo-300 text-indigo-700 text-xs font-bold bg-white flex items-center justify-center cursor-pointer active:bg-indigo-50">
+                                        <input type="file" accept="image/*" className="hidden"
+                                            onChange={e => { const f = e.target.files?.[0]; if (f) loadSketch(f); e.target.value = ''; }} />
+                                        {sketch ? 'メモを選び直す' : 'メモの画像を選ぶ（写真でもOK）'}
+                                    </label>
+                                    {sketch && (
+                                        <button onClick={() => setSketch(null)} className="text-[10px] text-gray-500 underline self-start">メモを外す</button>
+                                    )}
+                                </div>
+                            </div>
+                            <button onClick={askSketch} disabled={(!sketch && !instruction.trim()) || !!aiBusy || exhibitorCount === 0}
+                                className="w-full h-10 rounded-lg bg-indigo-600 text-white text-sm font-bold disabled:opacity-50">
+                                {aiBusy === 'sketch' ? 'メモを読み取っています…' : sketch ? 'メモの形で空席をつくる' : '指示の形で空席をつくる'}
+                            </button>
+                            <p className="text-[10px] text-gray-500">
+                                上の指示欄に「島は横長に」「入口側は空ける」などの補足も書けます。席の数はシートに合わせ、重なりやはみ出しはアプリが直します。下の「自動で割り当てる」がオンなら、そのまま出展者も入れます。
+                            </p>
+                        </div>
                         {aiMessage && <p className="text-xs text-indigo-900 whitespace-pre-wrap bg-white rounded p-2 border border-indigo-100">{aiMessage}</p>}
                         {aiError && <p className="text-xs text-red-600">{aiError}</p>}
                         <p className="text-[10px] text-gray-500">
-                            会場図の画像は「会場編集 → 下絵読込 → ✨下絵を解析」で柱・壁を取り込んでおくと、AIとテンプレートがそこを避けます。
+                            会場図の画像は「会場編集 → 下絵読込」で読み込むと、寸法と柱・壁をAIが読み取ります。取り込んだ柱や壁は、AIとテンプレートが避けて並べます。
                         </p>
                     </section>
 

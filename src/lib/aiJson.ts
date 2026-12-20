@@ -5,7 +5,8 @@ import Groq from 'groq-sdk';
  * 文章で指示して JSON を返してもらう共通処理。
  * AI_PROVIDER=groq なら Groq、それ以外は Gemini を使う（会場画像の解析と同じ切り替え）。
  */
-export async function generateJson<T = unknown>(prompt: string): Promise<T> {
+export async function generateJson<T = unknown>(prompt: string, imageDataUrl?: string): Promise<T> {
+    const img = imageDataUrl?.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
     const provider = process.env.AI_PROVIDER || (process.env.GEMINI_API_KEY ? 'gemini' : process.env.GROQ_API_KEY ? 'groq' : 'gemini');
 
     let text = '';
@@ -15,7 +16,12 @@ export async function generateJson<T = unknown>(prompt: string): Promise<T> {
         const groq = new Groq({ apiKey });
         const res = await groq.chat.completions.create({
             model: process.env.GROQ_TEXT_MODEL_NAME || process.env.GROQ_MODEL_NAME || 'meta-llama/llama-4-scout-17b-16e-instruct',
-            messages: [{ role: 'user', content: prompt }],
+            messages: [{
+                role: 'user',
+                content: img
+                    ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: imageDataUrl! } }]
+                    : prompt,
+            }],
             temperature: 0.2,
             response_format: { type: 'json_object' },
         });
@@ -28,7 +34,9 @@ export async function generateJson<T = unknown>(prompt: string): Promise<T> {
             model: process.env.GEMINI_MODEL_NAME || 'gemini-flash-latest',
             generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
         });
-        const result = await model.generateContent(prompt);
+        const result = await model.generateContent(
+            img ? [prompt, { inlineData: { data: img[2], mimeType: img[1] } }] : prompt,
+        );
         text = result.response.text();
     }
 

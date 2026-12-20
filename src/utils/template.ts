@@ -506,3 +506,133 @@ export const repairLayout = (
     }
     return { booths: booths.map(b => fixed.get(b.id) ?? b), moved, failed };
 };
+
+// ─────────────────────────────────────────────────────────────
+// メモ・ラフ図から読み取った「席の列」で空席を作る
+// ─────────────────────────────────────────────────────────────
+
+/** 出展者が座る側（椅子のある側）。来場者は反対側から来る */
+export type ChairSide = 'up' | 'right' | 'down' | 'left';
+
+/** 一直線に並ぶ席のまとまり。椅子が上下なら右へ、左右なら下へ並べる */
+export interface SeatLine {
+    /** 最初の席の左上 (mm, 会場の左上が原点) */
+    xMm: number;
+    yMm: number;
+    count: number;
+    chairs: ChairSide;
+    /** 席タイプの名前（シートの表記）。空なら残っているタイプから選ぶ */
+    type?: string;
+    /** 席番号の頭文字。同じ島の列は同じにする */
+    group?: string;
+    zone?: SlotPlacement;
+}
+
+export interface LinesResult {
+    booths: Booth[];
+    placed: number;
+    /** 会場に置けず未配置になった空席 */
+    overflow: number;
+    /** 図には席があったが、席タイプの数が足りず作らなかった数 */
+    skipped: number;
+    moved: number;
+}
+
+const ROT: Record<ChairSide, Booth['rotation']> = { up: 0, right: 90, down: 180, left: 270 };
+
+export const generateFromLines = (
+    booths: Booth[],
+    venue: Venue,
+    dims: DimensionSettings,
+    lines: SeatLine[],
+    spare = 0,
+): LinesResult => {
+    const u = dims.gridUnitMm;
+    const g = (mm: number) => mm / u;
+    const groups = groupSeatTypes(booths, dims);
+    const need = new Map(groups.map(gr => [gr.key, gr.count + Math.max(0, Math.round(spare))]));
+    const wallBand = g(1500);
+
+    const pickGroup = (wanted: string | undefined, zone: SlotPlacement): SeatTypeGroup | undefined => {
+        const left = groups.filter(gr => (need.get(gr.key) ?? 0) > 0);
+        if (!left.length) return undefined;
+        const w = (wanted ?? '').trim();
+        if (w) {
+            const hit = left.find(gr => gr.key === w)
+                ?? left.find(gr => gr.key.includes(w) || w.includes(gr.key));
+            if (hit) return hit;
+        }
+        return left.find(gr => defaultPlacement(gr) === zone) ?? left[0];
+    };
+
+    const slots: Booth[] = [];
+    const counters = new Map<string, number>();
+    let serial = 0, skipped = 0, autoGroup = 0;
+
+    for (const line of lines) {
+        const horizontal = line.chairs === 'up' || line.chairs === 'down';
+        const rotation = ROT[line.chairs] ?? 0;
+        // 始点だけ 1/4 マスにそろえ、あとは席の幅ずつ足す（席ごとに丸めると隣とわずかに重なる）
+        let cx = Math.round(g(line.xMm) * 4) / 4, cy = Math.round(g(line.yMm) * 4) / 4;
+        const prefix = (line.group || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 3) || letter(autoGroup++);
+        const n = Math.max(0, Math.min(200, Math.round(line.count)));
+        for (let i = 0; i < n; i++) {
+            // 壁から 1.5m 以内の席は壁沿いとみなす
+            const nearWall = cx < wallBand || cy < wallBand
+                || cx + 1 > venue.cols - wallBand || cy + 1 > venue.rows - wallBand;
+            const zone: SlotPlacement = line.zone ?? (nearWall ? 'wall' : 'island');
+            const gr = pickGroup(line.type, zone);
+            if (!gr) { skipped += n - i; break; }
+            need.set(gr.key, (need.get(gr.key) ?? 0) - 1);
+            const W = g(gr.widthMm);
+            const no = (counters.get(prefix) ?? 0) + 1;
+            counters.set(prefix, no);
+            slots.push({
+                id: `slot-${Date.now().toString(36)}-${serial++}`,
+                name: '空き',
+                seatNumber: `${prefix}-${String(no).padStart(2, '0')}`,
+                size: gr.size,
+                sizeMm: gr.sizeMm,
+                boothType: gr.key,
+                category: 'その他',
+                preferences: { wall: zone === 'wall' },
+                isEmptySlot: true,
+                slotZone: zone,
+                x: cx,
+                y: cy,
+                rotation,
+                isPlaced: true,
+            });
+            if (horizontal) cx += W; else cy += W;
+        }
+    }
+
+    // 図に無かった分は未配置の空席にする
+    let overflow = 0;
+    for (const gr of groups) {
+        const n = need.get(gr.key) ?? 0;
+        for (let i = 0; i < n - Math.max(0, Math.round(spare)); i++) {
+            overflow++;
+            slots.push({
+                id: `slot-${Date.now().toString(36)}-${serial++}`,
+                name: '空き', seatNumber: `X-${String(overflow).padStart(2, '0')}`,
+                size: gr.size, sizeMm: gr.sizeMm, boothType: gr.key, category: 'その他',
+                preferences: { wall: false }, isEmptySlot: true, slotZone: 'island',
+                x: 0, y: 0, rotation: 0, isPlaced: false,
+            });
+        }
+    }
+
+    // 重なり・はみ出し・柱との重なりを直す
+    const repaired = repairLayout(slots, venue, dims);
+    overflow += repaired.failed;
+
+    const exhibitors = booths.filter(b => !b.isEmptySlot).map(b => ({ ...b, isPlaced: false }));
+    return {
+        booths: [...repaired.booths, ...exhibitors],
+        placed: repaired.booths.filter(b => b.isPlaced !== false).length,
+        overflow,
+        skipped,
+        moved: repaired.moved,
+    };
+};

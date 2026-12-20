@@ -12,7 +12,8 @@ const VENUE_ANALYSIS_PROMPT = `
 出力は以下のJSON配列形式のみで返してください（説明文やMarkdownコードブロック不要）:
 [
   { "type": "wall",   "x": number, "y": number, "width": number, "height": number },
-  { "type": "column", "x": number, "y": number, "width": number, "height": number }
+  { "type": "column", "x": number, "y": number, "width": number, "height": number },
+  { "type": "void",   "x": number, "y": number, "width": number, "height": number }
 ]
 
 座標の決まり:
@@ -23,6 +24,7 @@ const VENUE_ANALYSIS_PROMPT = `
 
 検出ルール:
 - 外壁・内壁・間仕切りは type: "wall"、柱・構造物は type: "column"
+- 主催者の補足で「使わない」「置かない」とされた場所（倉庫・舞台など）は、その範囲全体を type: "void" の長方形にする
 - 壁は細長い長方形として、線の太さをそのまま幅・高さにする
 - 柱は実際の大きさの長方形にする
 - 文字・寸法線・矢印・家具・装飾は無視する
@@ -55,7 +57,7 @@ function extractJsonArray(text: string): any[] {
 // ============================================================
 // Gemini を使った解析
 // ============================================================
-async function analyzeWithGemini(base64Data: string, mimeType: string): Promise<any[]> {
+async function analyzeWithGemini(base64Data: string, mimeType: string, prompt: string): Promise<any[]> {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) throw new Error('GEMINI_API_KEY が設定されていません');
 
@@ -71,7 +73,7 @@ async function analyzeWithGemini(base64Data: string, mimeType: string): Promise<
         },
     };
 
-    const result = await model.generateContent([VENUE_ANALYSIS_PROMPT, imagePart]);
+    const result = await model.generateContent([prompt, imagePart]);
     const text = result.response.text();
     return extractJsonArray(text);
 }
@@ -79,7 +81,7 @@ async function analyzeWithGemini(base64Data: string, mimeType: string): Promise<
 // ============================================================
 // Groq を使った解析（LLaMA Vision）
 // ============================================================
-async function analyzeWithGroq(base64Data: string, mimeType: string): Promise<any[]> {
+async function analyzeWithGroq(base64Data: string, mimeType: string, prompt: string): Promise<any[]> {
     const apiKey = process.env.GROQ_API_KEY;
     if (!apiKey) throw new Error('GROQ_API_KEY が設定されていません');
 
@@ -95,7 +97,7 @@ async function analyzeWithGroq(base64Data: string, mimeType: string): Promise<an
                 content: [
                     {
                         type: 'text',
-                        text: VENUE_ANALYSIS_PROMPT,
+                        text: prompt,
                     },
                     {
                         type: 'image_url',
@@ -120,7 +122,10 @@ async function analyzeWithGroq(base64Data: string, mimeType: string): Promise<an
 export async function POST(req: NextRequest) {
     try {
         const body = await req.json();
-        const { image, provider } = body;
+        const { image, provider, instruction } = body;
+        const prompt = VENUE_ANALYSIS_PROMPT + (typeof instruction === 'string' && instruction.trim()
+            ? `\n主催者からの補足（最優先で従う）:\n${instruction.slice(0, 1000)}\n`
+            : '');
         // provider: 'gemini' | 'groq' (未指定時は環境変数 AI_PROVIDER → デフォルト gemini)
         const resolvedProvider = provider || process.env.AI_PROVIDER || 'gemini';
 
@@ -134,16 +139,16 @@ export async function POST(req: NextRequest) {
         let rawObstacles: any[] = [];
 
         if (resolvedProvider === 'groq') {
-            rawObstacles = await analyzeWithGroq(base64Data, mimeType);
+            rawObstacles = await analyzeWithGroq(base64Data, mimeType, prompt);
         } else {
-            rawObstacles = await analyzeWithGemini(base64Data, mimeType);
+            rawObstacles = await analyzeWithGemini(base64Data, mimeType, prompt);
         }
 
         // IDを付与
         // 画像に対する千分率で返す。会場上の位置への変換は、下絵の置き場所を知っている画面側で行う。
         const clamp = (v: unknown) => Math.min(1000, Math.max(0, Number(v) || 0));
         const obstacles = rawObstacles
-            .filter((obs: any) => obs && (obs.type === 'wall' || obs.type === 'column'))
+            .filter((obs: any) => obs && (obs.type === 'wall' || obs.type === 'column' || obs.type === 'void'))
             .map((obs: any, index: number) => ({
                 id: `ai-obs-${Date.now()}-${index}`,
                 type: obs.type,

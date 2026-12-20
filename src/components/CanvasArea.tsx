@@ -90,6 +90,8 @@ interface CanvasAreaProps {
     onModeChange: (mode: 'booth' | 'venue') => void;
     venueCols: number;
     venueRows: number;
+    /** 図面の寸法を読み取ったとき、会場の広さ (mm) を変える */
+    onVenueSizeMmChange?: (widthMm: number, depthMm: number) => void;
     dims: DimensionSettings;
     categoryColors: CategoryColorMap;
     onCategoryColorsChange: (colors: CategoryColorMap) => void;
@@ -182,6 +184,7 @@ export default function CanvasArea({
     onModeChange,
     venueCols,
     venueRows,
+    onVenueSizeMmChange,
     dims,
     categoryColors,
     onCategoryColorsChange,
@@ -978,15 +981,129 @@ export default function CanvasArea({
     });
 
     // --- 下絵をbase64に変換 ---
-    const getBgImageBase64 = (): string | null => {
-        if (!bgImage) return null;
+    // AIに送る用。大きな写真は送信上限を超えるので、長辺 2000px の JPEG に縮める（結果は画像比の千分率なので精度は変わらない）
+    const imageToDataUrl = (img: HTMLImageElement): string | null => {
+        const k = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight));
         const canvas = document.createElement('canvas');
-        canvas.width  = bgImage.naturalWidth;
-        canvas.height = bgImage.naturalHeight;
+        canvas.width  = Math.round(img.naturalWidth * k);
+        canvas.height = Math.round(img.naturalHeight * k);
         const ctx = canvas.getContext('2d');
         if (!ctx) return null;
-        ctx.drawImage(bgImage, 0, 0);
-        return canvas.toDataURL('image/png');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', 0.9);
+    };
+    const getBgImageBase64 = (): string | null => (bgImage ? imageToDataUrl(bgImage) : null);
+
+    // --- 会場図面をAIで読み取る（寸法→縮尺・会場の広さ、柱・壁）。言葉の補足もつけられる ---
+    type BgCfg = typeof bgConfig;
+    const [isReadingDims, setIsReadingDims] = useState(false);
+    const [importDialog, setImportDialog] = useState(false);
+    const [importNote, setImportNote] = useState('');
+    const [importScale, setImportScale] = useState(true);
+    const [importObstacles, setImportObstacles] = useState(true);
+
+    /** 寸法を読み取って縮尺を合わせる。合わせた下絵の設定を返す（合わせなければ null） */
+    const autoScaleFromDimensions = async (img: HTMLImageElement, dataUrl: string, note: string): Promise<BgCfg | null> => {
+        const res = await fetch('/api/read-dimensions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ image: dataUrl, instruction: note }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '寸法の読み取りに失敗しました');
+        if (!data.found) {
+            alert('図面から寸法を読み取れませんでした。補足欄に「横幅は18m」のように書いて読み直すか、「縮尺合せ」で長さがわかっている2点をタップして合わせてください。');
+            return null;
+        }
+        const imgW = img.width, imgH = img.height;
+        const v = data.venue as { x: number; y: number; width: number; height: number };
+        const venuePxW = (v.width / 1000) * imgW;
+        const venuePxH = (v.height / 1000) * imgH;
+        const scale = ((data.widthMm / dims.gridUnitMm) * GRID_SIZE) / venuePxW;
+        // 奥行きが読めなければ、図面の縦横比から求める
+        const depthFromImage = ((venuePxH * scale) / GRID_SIZE) * dims.gridUnitMm;
+        const depthMm: number = data.heightMm > 0 ? data.heightMm : Math.round(depthFromImage / 100) * 100;
+        const mismatch = data.heightMm > 0 && Math.abs(depthFromImage / data.heightMm - 1) > 0.1;
+        const fmt = (n: number) => Math.round(n).toLocaleString('ja-JP');
+        const msg =
+            `図面の寸法を読み取りました。\n\n横幅 ${fmt(data.widthMm)} mm × 奥行き ${fmt(depthMm)} mm` +
+            (data.heightMm > 0 ? '' : '（奥行きは図面の縦横比から計算）') +
+            (data.evidence ? `\n根拠: ${data.evidence}` : '') +
+            (mismatch ? '\n\n※ 横と奥行きの寸法の比率が図面の見た目と合いません。読み間違いの可能性があります。' : '') +
+            '\n\nこの寸法で下絵の縮尺と会場の広さを合わせますか？';
+        if (!window.confirm(msg)) return null;
+        const next: BgCfg = {
+            ...bgConfig,
+            x: -(v.x / 1000) * imgW * scale,
+            y: -(v.y / 1000) * imgH * scale,
+            scaleX: scale,
+            scaleY: scale,
+            rotation: 0,
+        };
+        setBgConfig(next);
+        onVenueSizeMmChange?.(data.widthMm, depthMm);
+        setIsBgEditing(false);
+        return next;
+    };
+
+    /** 柱・壁を読み取り、下絵の置き場所に合わせて会場に置く */
+    const detectObstacles = async (img: HTMLImageElement, dataUrl: string, note: string, cfg: BgCfg): Promise<number> => {
+        const res = await fetch('/api/analyze-venue', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ image: dataUrl, provider: aiProvider, instruction: note }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '柱・壁の読み取りに失敗しました');
+        const raw: { id: string; type: Obstacle['type']; x: number; y: number; width: number; height: number }[] =
+            Array.isArray(data) ? data : (data.obstacles || []);
+        // 画像に対する千分率 → 下絵の置き場所・縮尺・回転を反映して会場のマス目に直す
+        const imgW = img.width * cfg.scaleX;
+        const imgH = img.height * cfg.scaleY;
+        const rad = (cfg.rotation * Math.PI) / 180;
+        const cos = Math.cos(rad), sin = Math.sin(rad);
+        const newObstacles: Obstacle[] = raw.map(o => {
+            const lx = (o.x / 1000) * imgW, ly = (o.y / 1000) * imgH;
+            return {
+                id: o.id,
+                type: o.type,
+                x: (cfg.x + lx * cos - ly * sin) / GRID_SIZE,
+                y: (cfg.y + lx * sin + ly * cos) / GRID_SIZE,
+                width: Math.max(0.1, ((o.width / 1000) * imgW) / GRID_SIZE),
+                height: Math.max(0.1, ((o.height / 1000) * imgH) / GRID_SIZE),
+                rotation: cfg.rotation,
+            };
+        });
+        onObstaclesChange([...obstacles, ...newObstacles]);
+        return newObstacles.length;
+    };
+
+    const runVenueImport = async () => {
+        if (!bgImage) return;
+        const dataUrl = imageToDataUrl(bgImage);
+        if (!dataUrl) { alert('下絵の読み込みに失敗しました'); return; }
+        setImportDialog(false);
+        setIsReadingDims(true);
+        const done: string[] = [];
+        try {
+            let cfg: BgCfg = bgConfig;
+            if (importScale) {
+                const scaled = await autoScaleFromDimensions(bgImage, dataUrl, importNote);
+                if (scaled) { cfg = scaled; done.push('縮尺と会場の広さを合わせました'); }
+            }
+            if (importObstacles) {
+                const n = await detectObstacles(bgImage, dataUrl, importNote, cfg);
+                done.push(`壁・柱・使わない場所を ${n}個 置きました。ずれている物は選んで直すか、消してください`);
+            }
+            if (done.length) alert(done.join('。\n') + '。');
+        } catch (err: unknown) {
+            alert(`図面の読み取り: ${err instanceof Error ? err.message : 'エラーが発生しました'}` +
+                (done.length ? `\n（${done.join('、')}）` : '') + '\n「縮尺合せ」で手動で合わせることもできます。');
+        } finally {
+            setIsReadingDims(false);
+        }
     };
 
     // --- Background Image Handlers ---
@@ -1002,6 +1119,8 @@ export default function CanvasArea({
                 setBgConfig({ x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 0.5 });
                 setIsBgEditing(true);
                 setActiveTool('none');
+                // 読み込んだらすぐ、AIで読み取るか聞く（言葉の補足もここで書ける）
+                setImportDialog(true);
             };
         };
         reader.readAsDataURL(file);
@@ -2099,6 +2218,12 @@ export default function CanvasArea({
                                         className={`shrink-0 px-2 py-2 rounded-lg min-w-[3.5rem] text-[10px] font-medium ${isCalibrating ? 'bg-green-100 ring-2 ring-green-300 text-green-700' : 'text-gray-700 active:bg-gray-100'}`}>
                                         縮尺合せ
                                     </button>
+                                    <button disabled={isReadingDims}
+                                        onClick={() => setImportDialog(true)}
+                                        className="shrink-0 px-2 py-2 rounded-lg min-w-[3.5rem] text-[10px] font-medium text-blue-700 active:bg-blue-50 disabled:opacity-50"
+                                        title="図面の寸法・柱・壁をAIが読み取ります。言葉で補足もできます">
+                                        {isReadingDims ? '読取中…' : 'AIで読取'}
+                                    </button>
                                     <button onClick={() => {
                                         if (window.confirm('下絵を削除しますか？')) { setBgImage(null); setIsBgEditing(false); }
                                     }}
@@ -2686,6 +2811,48 @@ export default function CanvasArea({
                 </div>
             )}
 
+            {/* ── 会場図面の読み取りダイアログ ───────────────────────────── */}
+            {importDialog && bgImage && (
+                <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 sm:p-4">
+                    <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-xl shadow-2xl p-4 space-y-3">
+                        <div className="flex items-start gap-2">
+                            <div className="flex-1">
+                                <h3 className="text-base font-bold text-gray-800">✨ 会場図面をAIで読み取る</h3>
+                                <p className="text-xs text-gray-500 mt-0.5">図面に書かれた寸法から縮尺と会場の広さを合わせ、壁や柱を会場に置きます。</p>
+                            </div>
+                            <button onClick={() => setImportDialog(false)} className="w-9 h-9 shrink-0 text-gray-400" aria-label="閉じる">✕</button>
+                        </div>
+                        <label className="block">
+                            <span className="text-xs font-semibold text-gray-700">AIへの補足（任意）</span>
+                            <textarea value={importNote} onChange={e => setImportNote(e.target.value)} rows={3}
+                                placeholder="例: 寸法の単位はcm。横幅は18m。右上の倉庫と舞台は使わないので配置しない。下側が入口"
+                                className="mt-1 w-full border border-gray-300 rounded px-3 py-2 text-sm text-gray-900" />
+                        </label>
+                        <div className="space-y-1.5">
+                            <label className="flex items-center gap-2 text-sm text-gray-800">
+                                <input type="checkbox" checked={importScale} onChange={e => setImportScale(e.target.checked)} className="w-4 h-4" />
+                                寸法を読んで縮尺と会場の広さを合わせる
+                            </label>
+                            <label className="flex items-center gap-2 text-sm text-gray-800">
+                                <input type="checkbox" checked={importObstacles} onChange={e => setImportObstacles(e.target.checked)} className="w-4 h-4" />
+                                壁・柱・使わない場所を読み取って置く
+                            </label>
+                        </div>
+                        <div className="flex gap-2">
+                            <button onClick={runVenueImport} disabled={!importScale && !importObstacles}
+                                className="flex-1 h-11 rounded-lg bg-blue-600 text-white text-sm font-bold disabled:opacity-50">
+                                読み取る
+                            </button>
+                            <button onClick={() => setImportDialog(false)}
+                                className="h-11 px-4 rounded-lg border border-gray-300 text-sm text-gray-600">
+                                あとで
+                            </button>
+                        </div>
+                        <p className="text-[10px] text-gray-400">あとから、下絵のツールバーの「AIで読取」か右下のボタンでも読み取れます。</p>
+                    </div>
+                </div>
+            )}
+
             {/* ── AI解析パネル（会場編集モード） ────────────────────────── */}
             {mode === 'venue' && bgImage && (
                 <div className="absolute bottom-3 right-2 z-20 bg-white rounded-xl shadow-lg border border-blue-100 overflow-hidden w-40">
@@ -2698,52 +2865,12 @@ export default function CanvasArea({
                         ))}
                     </div>
                     <button
-                        className="px-3 py-2.5 w-full text-left active:bg-blue-50"
-                        onClick={async () => {
-                            const base64 = getBgImageBase64();
-                            if (!base64) { alert('下絵の読み込みに失敗しました'); return; }
-                            if (!window.confirm('下絵を解析して障害物を追加しますか？')) return;
-                            try {
-                                const res = await fetch('/api/analyze-venue', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ image: base64, provider: aiProvider }),
-                                });
-                                if (!res.ok) {
-                                    const err = await res.json().catch(() => ({}));
-                                    throw new Error(err.error || '解析失敗');
-                                }
-                                const data = await res.json();
-                                const raw: { id: string; type: 'wall' | 'column'; x: number; y: number; width: number; height: number }[] =
-                                    Array.isArray(data) ? data : (data.obstacles || []);
-                                // 画像に対する千分率 → 下絵の置き場所・縮尺・回転を反映して会場のマス目に直す
-                                const imgW = bgImage.width * bgConfig.scaleX;
-                                const imgH = bgImage.height * bgConfig.scaleY;
-                                const rad = (bgConfig.rotation * Math.PI) / 180;
-                                const cos = Math.cos(rad), sin = Math.sin(rad);
-                                const newObstacles: Obstacle[] = raw.map(o => {
-                                    const lx = (o.x / 1000) * imgW, ly = (o.y / 1000) * imgH;
-                                    const px = bgConfig.x + lx * cos - ly * sin;
-                                    const py = bgConfig.y + lx * sin + ly * cos;
-                                    return {
-                                        id: o.id,
-                                        type: o.type,
-                                        x: px / GRID_SIZE,
-                                        y: py / GRID_SIZE,
-                                        width: Math.max(0.1, ((o.width / 1000) * imgW) / GRID_SIZE),
-                                        height: Math.max(0.1, ((o.height / 1000) * imgH) / GRID_SIZE),
-                                        rotation: bgConfig.rotation,
-                                    };
-                                });
-                                onObstaclesChange([...obstacles, ...newObstacles]);
-                                alert(`${newObstacles.length}個の壁・柱を検出しました。位置がずれている物は選んで直すか、消してください。`);
-                            } catch (err: any) {
-                                alert(`エラー: ${err.message || 'エラーが発生しました'}`);
-                            }
-                        }}
+                        className="px-3 py-2.5 w-full text-left active:bg-blue-50 disabled:opacity-50"
+                        disabled={isReadingDims}
+                        onClick={() => setImportDialog(true)}
                     >
-                        <span className="font-bold text-sm text-blue-600">✨ 下絵を解析</span>
-                        <span className="block text-[10px] text-gray-400">縮尺調整後に実行</span>
+                        <span className="font-bold text-sm text-blue-600">{isReadingDims ? '読み取り中…' : '✨ 図面をAIで読取'}</span>
+                        <span className="block text-[10px] text-gray-400">寸法・柱・壁。言葉で補足も可</span>
                     </button>
                 </div>
             )}

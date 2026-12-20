@@ -35,7 +35,7 @@ import { autoLayout } from '@/utils/layoutAlgorithm';
 import NumberField from '@/components/NumberField';
 import { useDriveSync, DrivePanel, DriveBanner, DriveStatusBadge } from '@/components/DriveSync';
 import LayoutWizard, { type WizardSettings } from '@/components/LayoutWizard';
-import { generateTemplate, assignSlots, repairLayout } from '@/utils/template';
+import { generateTemplate, assignSlots, repairLayout, generateFromLines, groupSeatTypes, type SeatLine } from '@/utils/template';
 import { getBoothSizeMm, getObstacleGridBounds, getEntranceGridBounds } from '@/utils/boothGeometry';
 
 /** 大きな配列でも落ちないよう分割して base64 化する */
@@ -429,7 +429,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!notice) return;
-    const t = setTimeout(() => setNotice(''), 4000);
+    const t = setTimeout(() => setNotice(''), Math.min(20000, Math.max(4000, notice.length * 90)));
     return () => clearTimeout(t);
   }, [notice]);
 
@@ -563,6 +563,47 @@ export default function Home() {
     snapshot();
     setBooths(a.booths);
     setNotice(`${a.assigned}人を空席に割り当てました。${a.left ? ` ${a.left}人は合う席が無く未配置です。` : ''}`);
+    setIsWizardOpen(false);
+  };
+
+  // ─── メモ・ラフ図（または言葉）の並べ方で空席を作る ─────────────────────
+  const handleSketch = async (image: string | null, instruction: string, settings: WizardSettings) => {
+    setWizardSettings(settings);
+    const u = dims.gridUnitMm;
+    const res = await fetch('/api/sketch-layout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        image, instruction,
+        venue: { widthMm: layoutCols * u, depthMm: layoutRows * u },
+        seatTypes: groupSeatTypes(booths, dims).map(g => ({ key: g.key, count: g.count, widthMm: g.widthMm, depthMm: g.depthMm })),
+        obstacles: obstacles.map(o => {
+          const r = getObstacleGridBounds(o);
+          return { x: Math.round(r.x * u), y: Math.round(r.y * u), w: Math.round(r.w * u), h: Math.round(r.h * u), type: o.type };
+        }),
+        entrances: entrances.map(e => {
+          const r = getEntranceGridBounds(e);
+          return { x: Math.round(r.x * u), y: Math.round(r.y * u), w: Math.round(r.w * u), h: Math.round(r.h * u) };
+        }),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'メモからの配置に失敗しました');
+    const r = generateFromLines(booths, venueForLayout, dims, data.lines as SeatLine[], settings.template.spare);
+    let next = r.booths;
+    let msg = `${image ? 'メモ' : '指示'}の形で空席を ${r.placed}席 作りました。`;
+    if (r.moved) msg += ` 重なりやはみ出しを ${r.moved}席 直しました。`;
+    if (r.overflow) msg += ` ${r.overflow}席は置き場所が無く未配置です。`;
+    if (settings.autoAssign) {
+      const a = assignSlots(next, outlets, dims, settings.assign);
+      next = a.booths;
+      msg += ` ${a.assigned}人を割り当てました。`;
+      if (a.left) msg += ` ${a.left}人が未配置です。`;
+    }
+    if (data.explanation) msg += `\nAI: ${data.explanation}`;
+    snapshot();
+    setBooths(next);
+    setNotice(msg);
     setIsWizardOpen(false);
   };
 
@@ -915,7 +956,7 @@ export default function Home() {
         <DriveBanner drive={drive} />
 
         {(error || notice) && (
-          <p className={`text-xs px-1 ${error ? 'text-red-600' : 'text-green-700'}`}>
+          <p className={`text-xs px-1 whitespace-pre-wrap ${error ? 'text-red-600' : 'text-green-700'}`}>
             {error || notice}
             {error && (
               <button onClick={() => setError('')} className="ml-2 underline text-gray-500">閉じる</button>
@@ -1083,6 +1124,7 @@ export default function Home() {
           onCreate={handleCreateTemplate}
           onAssignOnly={handleAssignOnly}
           onAiFree={handleAiFree}
+          onSketch={handleSketch}
           onClose={() => setIsWizardOpen(false)}
         />
       )}
@@ -1125,6 +1167,7 @@ export default function Home() {
           onModeChange={setMode}
           venueCols={layoutCols}
           venueRows={layoutRows}
+          onVenueSizeMmChange={(w, d) => { setVenueWidthMm(w); setVenueDepthMm(d); }}
           dims={dims}
           categoryColors={categoryColors}
           onCategoryColorsChange={setCategoryColorsH}
