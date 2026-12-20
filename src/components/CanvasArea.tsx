@@ -2094,7 +2094,7 @@ export default function CanvasArea({
                 };
                 const btn = (b: Booth, dim: boolean) => (
                     <button key={b.id} onClick={() => assign(b.id)}
-                        className={`px-2.5 py-2 rounded-lg border text-xs text-left max-w-full truncate ${dim ? 'border-gray-200 bg-white text-gray-500' : 'border-sky-300 bg-sky-50 text-gray-900 active:bg-sky-100'}`}>
+                        className={`shrink-0 px-2.5 py-2 rounded-lg border text-xs text-left max-w-full truncate ${dim ? 'border-gray-200 bg-white text-gray-500' : 'border-sky-300 bg-sky-50 text-gray-900 active:bg-sky-100'}`}>
                         {b.preferences.power ? '⚡' : ''}{b.preferences.wall ? '🧱' : ''}{b.name}
                         <span className="text-[10px] text-gray-400 ml-1">{b.category}{dim ? `・${seatTypeKey(b)}` : ''}</span>
                     </button>

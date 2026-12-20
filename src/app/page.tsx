@@ -33,6 +33,7 @@ import {
 } from '@/utils/csvParser';
 import { autoLayout } from '@/utils/layoutAlgorithm';
 import NumberField from '@/components/NumberField';
+import { useDriveSync, DrivePanel, DriveBanner, DriveStatusBadge } from '@/components/DriveSync';
 import LayoutWizard, { type WizardSettings } from '@/components/LayoutWizard';
 import { generateTemplate, assignSlots, repairLayout } from '@/utils/template';
 import { getBoothSizeMm, getObstacleGridBounds, getEntranceGridBounds } from '@/utils/boothGeometry';
@@ -395,6 +396,23 @@ export default function Home() {
     })();
   }, [applySaveFile]);
 
+  // ─── Google ドライブ自動保存 ──────────────────────────────────────────────
+  const [restored, setRestored] = useState(false);
+  useEffect(() => { setRestored(true); }, []);
+  const applyRemote = useCallback((data: SaveFile) => {
+    snapshot();
+    applySaveFile(data);
+    window.history.replaceState({}, '', '/');
+  }, [snapshot, applySaveFile]);
+  const drive = useDriveSync({
+    buildSaveFile,
+    applyRemote,
+    title: layoutTitle,
+    onTitleChange: setLayoutTitle,
+    onNotice: setNotice,
+    ready: restored,
+  });
+
   // ─── 自動保存（localStorage） ─────────────────────────────────────────────
   useEffect(() => {
     if (!hasRestoredRef.current) return;
@@ -737,6 +755,8 @@ export default function Home() {
             </button>
           </div>
 
+          <DriveStatusBadge drive={drive} />
+
           {/* 設定は常に見える位置に固定（横スクロールの外） */}
           <button onClick={() => setIsPanelOpen(o => !o)}
             className={`${actionBtn} border relative ${isPanelOpen ? 'border-gray-800 bg-gray-800 text-white' : 'border-gray-300 text-gray-700 active:bg-gray-100'}`}>
@@ -821,6 +841,14 @@ export default function Home() {
               </label>
             </div>
 
+            {/* Google ドライブ */}
+            <div className="flex flex-col sm:flex-row gap-2 border-t border-gray-200 pt-3">
+              <span className="text-xs text-gray-600 font-semibold w-20 shrink-0">ドライブ保存</span>
+              <div className="flex-1 min-w-0">
+                <DrivePanel drive={drive} title={layoutTitle} />
+              </div>
+            </div>
+
             {/* スプレッドシート読み込み */}
             <div className="border-t border-gray-200 pt-3">
               <div className="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -883,6 +911,8 @@ export default function Home() {
             </p>
           </div>
         )}
+
+        <DriveBanner drive={drive} />
 
         {(error || notice) && (
           <p className={`text-xs px-1 ${error ? 'text-red-600' : 'text-green-700'}`}>
@@ -987,6 +1017,9 @@ export default function Home() {
                           <th className="px-2 py-1 text-left font-medium">サイズ</th>
                           <th className="px-2 py-1 text-left font-medium">カテゴリ</th>
                           <th className="px-2 py-1 text-left font-medium">壁側</th>
+                          <th className="px-2 py-1 text-left font-medium">電源</th>
+                          <th className="px-2 py-1 text-left font-medium">椅子</th>
+                          <th className="px-2 py-1 text-left font-medium">オプション</th>
                         </tr>
                       </thead>
                       <tbody className="text-gray-800">
@@ -1001,10 +1034,13 @@ export default function Home() {
                             <td className="px-2 py-1 whitespace-nowrap">{b.seatNumber ?? '—'}</td>
                             <td className="px-2 py-1 max-w-[10rem] truncate">{b.name}</td>
                             <td className="px-2 py-1 whitespace-nowrap">
-                              {b.sizeMm ? `${b.sizeMm.width}×${b.sizeMm.depth}` : `${b.size}卓`}
+                              {b.boothType ?? (b.sizeMm ? `${b.sizeMm.width}×${b.sizeMm.depth}` : `${b.size}卓`)}
                             </td>
                             <td className="px-2 py-1 whitespace-nowrap">{b.category}</td>
                             <td className="px-2 py-1">{b.preferences.wall ? '○' : ''}</td>
+                            <td className="px-2 py-1">{b.preferences.power ? '⚡' : ''}</td>
+                            <td className="px-2 py-1">{b.chairs ?? ''}</td>
+                            <td className="px-2 py-1 max-w-[8rem] truncate">{b.options?.join('、') ?? ''}</td>
                           </tr>
                         ))}
                       </tbody>

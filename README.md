@@ -1,36 +1,51 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Smart Booth Allocator（座席配置ジェネレーター）
 
-## Getting Started
+イベント（マルシェ・占い・癒しフェスなど）の出展ブースの座席配置を、スマホでもパソコンでも作れる Web アプリです。
 
-First, run the development server:
+## できること
+
+- **会場づくり**: 会場サイズ・1マスの実寸・基本テーブルの実寸を mm で設定。壁・柱・入口・⚡コンセントを置ける。会場図の画像を下絵にして、AI で柱や壁を読み取れる
+- **スプレッドシート連動**: 出展者名・座席番号・席タイプ（ブースサイズ）・カテゴリ・壁側希望・電源・椅子の数・オプション・スタッフメモの列を読み込む。再読込しても配置は保たれる
+- **配置をつくる（テンプレート）**: シートの席タイプと数から、空席の枠（ロの字の島＋壁沿い）を自動で並べ、あとから席をタップして誰を置くか決める。自動割り当ても可能（電源が必要な人はコンセントの近く、壁側希望は壁沿い、同じカテゴリは隣同士）
+- **AI に言葉で指示**: 「ロの字の島を4つ、ボディケアは壁沿い、通路は2m」のように書くと、AI がテンプレートの設定を提案。AI に1件ずつ自由に並べてもらうこともでき、重なり・はみ出しは自動で直す
+- **2種類の図面**
+  - **スタッフ用**: テーブルは実寸。椅子（□）・⚡電源・オプション・メモ・コンセント位置、設営一覧（椅子の合計、オプションの数など）
+  - **案内図（来場者向け）**: 位置はそのまま、椅子の範囲まで含めた大きめの長方形にブース番号を書き、ブース一覧表を添える
+- **見た目**: 背景色・カテゴリごとの枠線/背景/文字色・凡例を自由に設定し、PNG / SVG で書き出し
+- **保存**: ブラウザに自動保存。Google ドライブの好きなフォルダにも自動保存でき、フォルダを共有すればスタッフも同じファイルを編集できる（同時に編集してぶつかったときは確認が出る）
+
+## 環境変数
+
+| 変数 | 用途 |
+| --- | --- |
+| `GEMINI_API_KEY` | AI（配置の提案・自由配置・会場図の解析）。Google AI Studio で発行 |
+| `GEMINI_MODEL_NAME` | 任意。既定 `gemini-flash-latest` |
+| `AI_PROVIDER` / `GROQ_API_KEY` | 任意。`groq` にすると Groq を使う |
+| `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Google ドライブ保存。OAuth クライアント ID（ウェブアプリ） |
+| `NEXT_PUBLIC_GOOGLE_API_KEY` | Google ドライブ保存。Picker 用の API キー |
+| `NEXT_PUBLIC_GOOGLE_APP_ID` | Google ドライブ保存。Google Cloud のプロジェクト番号 |
+| `KV_REST_API_URL` / `KV_REST_API_TOKEN` | 任意。大きなレイアウトの共有 URL（短縮 ID）用 |
+
+### Google ドライブ連携の準備（管理者が一度だけ）
+
+1. [Google Cloud Console](https://console.cloud.google.com/) でプロジェクトを作る（ダッシュボードの「プロジェクト番号」が `NEXT_PUBLIC_GOOGLE_APP_ID`）
+2. 「API とサービス → ライブラリ」で **Google Drive API** と **Google Picker API** を有効にする
+3. 「OAuth 同意画面」を作る。スコープは `.../auth/drive.file` のみ（このアプリで作った・選んだファイルだけにアクセスする、審査不要の範囲）。テスト中は使う人のアカウントをテストユーザーに追加する
+4. 「認証情報 → OAuth クライアント ID（ウェブアプリケーション）」を作り、「承認済みの JavaScript 生成元」にアプリの URL（例: `https://xxx.vercel.app` と `http://localhost:3000`）を登録 → `NEXT_PUBLIC_GOOGLE_CLIENT_ID`
+5. 「認証情報 → API キー」を作る（HTTP リファラーでアプリの URL に制限するのがおすすめ）→ `NEXT_PUBLIC_GOOGLE_API_KEY`
+6. Vercel などのホスティングに上の3つを設定して再デプロイ
+
+### スタッフと共有する流れ
+
+1. 主催者がアプリの「⚙ 会場・データ → ドライブ保存」で Google につなぎ、保存先フォルダを選ぶ
+2. Google ドライブでそのフォルダをスタッフに「編集者」で共有
+3. スタッフはアプリで「Google でつなぐ → 📂 ドライブから開く → 共有アイテム」からファイルを選ぶ
+
+## 開発
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+http://localhost:3000 を開きます。
