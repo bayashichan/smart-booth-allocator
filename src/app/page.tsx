@@ -11,6 +11,10 @@ import {
   DimensionSettings,
   CategoryColorMap,
   LegendConfig,
+  Outlet,
+  DrawingMode,
+  DrawingSettings,
+  DEFAULT_DRAWING,
   DEFAULT_DIMENSIONS,
   DEFAULT_BACKGROUND_COLOR,
   DEFAULT_BOOTH_FONT_SIZE,
@@ -103,6 +107,8 @@ type Snapshot = {
   backgroundColor: string;
   legend: LegendConfig;
   seatFontSize: number;
+  outlets: Outlet[];
+  drawing: DrawingSettings;
 };
 
 type ChangeOptions = { coalesceKey?: string };
@@ -131,6 +137,10 @@ export default function Home() {
   const [legend, setLegend] = useState<LegendConfig>(DEFAULT_LEGEND);
   const [seatFontSize, setSeatFontSize] = useState(DEFAULT_BOOTH_FONT_SIZE);
   const [venueInputMode, setVenueInputMode] = useState<'grid' | 'mm'>('grid');
+  const [outlets, setOutlets] = useState<Outlet[]>([]);
+  const [drawing, setDrawing] = useState<DrawingSettings>(DEFAULT_DRAWING);
+  const [drawingMode, setDrawingMode] = useState<DrawingMode>('staff');
+  const [layoutTitle, setLayoutTitle] = useState('');
 
   const [shareUrl, setShareUrl] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -151,7 +161,7 @@ export default function Home() {
   const stateRef   = useRef<Snapshot>({
     booths, obstacles, entrances, textLabels,
     venue: { cols: layoutCols, rows: layoutRows },
-    dims, categoryColors, backgroundColor, legend, seatFontSize,
+    dims, categoryColors, backgroundColor, legend, seatFontSize, outlets, drawing,
   });
   const isRestoringRef = useRef(false);
   const lastCoalesceRef = useRef<{ key: string; at: number } | null>(null);
@@ -162,10 +172,10 @@ export default function Home() {
     stateRef.current = {
       booths, obstacles, entrances, textLabels,
       venue: { cols: layoutCols, rows: layoutRows },
-      dims, categoryColors, backgroundColor, legend, seatFontSize,
+      dims, categoryColors, backgroundColor, legend, seatFontSize, outlets, drawing,
     };
   }, [booths, obstacles, entrances, textLabels, layoutCols, layoutRows, dims, categoryColors,
-      backgroundColor, legend, seatFontSize]);
+      backgroundColor, legend, seatFontSize, outlets, drawing]);
 
   const applySnapshot = (s: Snapshot) => {
     isRestoringRef.current = true;
@@ -180,6 +190,8 @@ export default function Home() {
     setBackgroundColor(s.backgroundColor);
     setLegend(s.legend);
     setSeatFontSize(s.seatFontSize);
+    setOutlets(s.outlets);
+    setDrawing(s.drawing);
     isRestoringRef.current = false;
   };
 
@@ -276,8 +288,19 @@ export default function Home() {
     snapshot({ coalesceKey: 'booth-font-size' }); setSeatFontSize(v);
   }, [snapshot]);
 
+  const setOutletsH = useCallback((v: Outlet[], opts?: ChangeOptions) => {
+    snapshot(opts); setOutlets(v);
+  }, [snapshot]);
+
+  const setDrawingH = useCallback((v: DrawingSettings, opts?: ChangeOptions) => {
+    snapshot(opts); setDrawing(v);
+  }, [snapshot]);
+
   const buildSaveFile = useCallback((): SaveFile => ({
-    version: 4,
+    version: 5,
+    title: layoutTitle || undefined,
+    outlets,
+    drawing,
     savedAt: new Date().toISOString(),
     booths, obstacles, textLabels,
     entrances,
@@ -288,7 +311,7 @@ export default function Home() {
     legend,
     boothFontSize: seatFontSize,
   }), [booths, obstacles, entrances, textLabels, layoutCols, layoutRows, dims, categoryColors,
-       backgroundColor, legend, seatFontSize]);
+       backgroundColor, legend, seatFontSize, outlets, drawing, layoutTitle]);
 
   const applySaveFile = useCallback((data: SaveFile) => {
     if (data.booths)     setBooths(data.booths);
@@ -311,6 +334,15 @@ export default function Home() {
       scale: Number.isFinite(nextLegend.scale) && nextLegend.scale > 0 ? nextLegend.scale : 1,
     });
     setSeatFontSize(data.boothFontSize ?? DEFAULT_BOOTH_FONT_SIZE);
+    // v5 から。コンセントと図面の描き分け設定。
+    setOutlets(data.outlets ?? []);
+    setDrawing({
+      ...DEFAULT_DRAWING,
+      ...(data.drawing ?? {}),
+      customerList: { ...DEFAULT_DRAWING.customerList, ...(data.drawing?.customerList ?? {}) },
+      staffList: { ...DEFAULT_DRAWING.staffList, ...(data.drawing?.staffList ?? {}) },
+    });
+    setLayoutTitle(data.title ?? '');
   }, []);
 
   // ─── 起動時: URL パラメータ or 自動保存の復元 ─────────────────────────────
@@ -981,6 +1013,12 @@ export default function Home() {
           onBackgroundColorChange={setBackgroundColorH}
           legend={legend}
           onLegendChange={setLegendH}
+          outlets={outlets}
+          onOutletsChange={setOutletsH}
+          drawingMode={drawingMode}
+          onDrawingModeChange={setDrawingMode}
+          drawing={drawing}
+          onDrawingChange={setDrawingH}
         />
       </div>
     </main>

@@ -26,6 +26,10 @@ export interface ColumnMapping {
     wall: number;
     widthMm: number;
     depthMm: number;
+    power: number;
+    chairs: number;
+    options: number;
+    note: number;
 }
 
 export const UNUSED_COLUMN = -1;
@@ -34,6 +38,7 @@ export const EMPTY_MAPPING: ColumnMapping = {
     name: UNUSED_COLUMN, seatNumber: UNUSED_COLUMN, size: UNUSED_COLUMN,
     category: UNUSED_COLUMN, wall: UNUSED_COLUMN,
     widthMm: UNUSED_COLUMN, depthMm: UNUSED_COLUMN,
+    power: UNUSED_COLUMN, chairs: UNUSED_COLUMN, options: UNUSED_COLUMN, note: UNUSED_COLUMN,
 };
 
 export const MAPPING_FIELDS: { key: keyof ColumnMapping; label: string; hint: string }[] = [
@@ -44,6 +49,10 @@ export const MAPPING_FIELDS: { key: keyof ColumnMapping; label: string; hint: st
     { key: 'wall',       label: '壁側希望',     hint: '「壁側」「TRUE」「○」など' },
     { key: 'widthMm',    label: '幅 (mm)',      hint: '個別サイズを直接指定する場合' },
     { key: 'depthMm',    label: '奥行 (mm)',    hint: '個別サイズを直接指定する場合' },
+    { key: 'power',      label: '電源',         hint: '「必要」「あり」「○」などでコンセント近くに配置' },
+    { key: 'chairs',     label: '椅子の数',     hint: '「2」「椅子2脚」など。スタッフ用図面に表示' },
+    { key: 'options',    label: 'オプション',   hint: '「延長コード、パーテーション」など。読点・カンマ区切り' },
+    { key: 'note',       label: 'スタッフメモ', hint: '備考など。スタッフ用図面に表示' },
 ];
 
 /** 0 -> A, 8 -> I, 26 -> AA */
@@ -113,6 +122,35 @@ const parseWall = (wallRaw: string, sizeRaw: string): boolean => {
     if (/^(true|yes|y|1|○|◯|●|はい|希望|要)$/i.test(wall)) return true;
     // サイズ欄に「1テーブル（壁側希望）」のように併記されている場合も拾う
     return /壁/.test(wall) || /壁/.test(normalize(sizeRaw));
+};
+
+/** 電源の希望。「不要」「なし」は false、それ以外で中身があれば true とみなす */
+export const parsePower = (raw: string): boolean => {
+    const s = normalize(raw);
+    if (!s) return false;
+    if (/^(false|no|n|0|×|✕|-|ー|なし|無し|不要|いらない|希望しない|使わない)$/i.test(s)) return false;
+    if (/不要|なし|無し|希望しない/.test(s)) return false;
+    return true;
+};
+
+/** 椅子の数。「2」「椅子2脚」「２脚」などから数字を拾う。無ければ undefined */
+export const parseChairs = (raw: string): number | undefined => {
+    const s = normalize(raw);
+    if (!s) return undefined;
+    if (/不要|なし|無し/.test(s)) return 0;
+    const m = s.match(/\d+/);
+    if (!m) return undefined;
+    const n = parseInt(m[0], 10);
+    return Number.isFinite(n) && n >= 0 && n < 100 ? n : undefined;
+};
+
+/** オプション欄を項目ごとに分ける */
+export const parseOptions = (raw: string): string[] | undefined => {
+    const s = String(raw ?? '').trim();
+    if (!s) return undefined;
+    const items = s.split(/[、,，\/／・\n;；]+/).map(x => x.trim())
+        .filter(x => x && !/^(なし|無し|不要|特になし|-|ー)$/.test(x));
+    return items.length ? items : undefined;
 };
 
 const parseCategory = (raw: string): VendorCategory => {
@@ -189,6 +227,10 @@ export const guessMapping = (data: SheetData): ColumnMapping => {
         wall:       pickByHeader(c, [/壁側/, /壁/, /^wall$/i]),
         widthMm:    pickByHeader(c, [/幅.*mm|mm.*幅/, /^width/i]),
         depthMm:    pickByHeader(c, [/奥行.*mm|mm.*奥行/, /^depth/i]),
+        power:      pickByHeader(c, [/電源|コンセント/, /^power$/i]),
+        chairs:     pickByHeader(c, [/椅子|イス|いす|チェア/, /^chairs?$/i]),
+        options:    pickByHeader(c, [/オプション/, /備品|レンタル/, /^options?$/i]),
+        note:       pickByHeader(c, [/備考|メモ|連絡事項/, /^note$/i]),
     };
 };
 
@@ -232,7 +274,15 @@ export const buildBooths = (rows: string[][], mapping: ColumnMapping): Booth[] =
                 seatNumber: seatNumber || undefined,
                 size: parseSize(sizeRaw),
                 category: parseCategory(get(row, 'category')),
-                preferences: { wall: parseWall(get(row, 'wall'), sizeRaw) },
+                preferences: {
+                    wall: parseWall(get(row, 'wall'), sizeRaw),
+                    // 電源列が無い場合も、オプション欄に「電源」「コンセント」があれば拾う
+                    power: parsePower(get(row, 'power'))
+                        || /電源|コンセント/.test(get(row, 'options')),
+                },
+                chairs: parseChairs(get(row, 'chairs')),
+                options: parseOptions(get(row, 'options')),
+                note: get(row, 'note').trim() || undefined,
                 // 幅・奥行きの両方が指定されたときだけ個別サイズを使う
                 sizeMm: widthMm && depthMm ? { width: widthMm, depth: depthMm } : undefined,
                 x: 0,
@@ -358,7 +408,7 @@ export const mergeBooths = (
             strokeColor: prev.strokeColor,
             fillColor: prev.fillColor,
             textColor: prev.textColor,
-            preferences: { ...prev.preferences, wall: row.preferences.wall },
+            preferences: { ...prev.preferences, wall: row.preferences.wall, power: row.preferences.power },
         };
     });
 

@@ -2,8 +2,15 @@
 
 import React from 'react';
 import { Group, Rect, Text } from 'react-konva';
-import { Booth, VendorCategory, DimensionSettings, CategoryColorMap, CategoryColors } from '@/types/layout';
+import {
+    Booth, VendorCategory, DimensionSettings, CategoryColorMap, CategoryColors,
+    DrawingMode, DrawingSettings, DEFAULT_DRAWING,
+} from '@/types/layout';
 import { getBoothSizeMm, getBoothRectOffset } from '@/utils/boothGeometry';
+import { getDisplayRect, getChairMarks, staffDetail } from '@/utils/drawing';
+
+/** スタッフ用図面に描く椅子1脚の大きさ (mm) */
+export const CHAIR_MARK_MM = 420;
 
 interface BoothUnitProps {
     data: Booth;
@@ -19,6 +26,8 @@ interface BoothUnitProps {
     onClick?:        (e: any) => void;
     onTransformEnd?: (e: any) => void;
     draggable?: boolean;
+    drawingMode?: DrawingMode;
+    drawing?: DrawingSettings;
 }
 
 export const DEFAULT_CATEGORY_COLORS: Record<VendorCategory, CategoryColors> = {
@@ -67,6 +76,8 @@ export default function BoothUnit({
     onClick,
     onTransformEnd,
     draggable = true,
+    drawingMode = 'staff',
+    drawing = DEFAULT_DRAWING,
 }: BoothUnitProps) {
     const mmToPx = (mm: number) => (mm / dimensions.gridUnitMm) * gridPixelSize;
 
@@ -75,18 +86,32 @@ export default function BoothUnit({
     const heightPx = mmToPx(depthMm);
 
     const colors = resolveBoothColors(data, categoryColors);
-    const displayText = data.seatNumber ? data.seatNumber : data.name;
+    const label = data.seatNumber ? data.seatNumber : data.name;
+    const detail = staffDetail(data);
+    const displayText = drawingMode === 'customer'
+        ? (drawing.guideNumberOnly || !data.seatNumber ? label : `${data.seatNumber}\n${data.name}`)
+        : [data.seatNumber ? `${data.seatNumber} ${data.name}` : data.name, detail].filter(Boolean).join('\n');
     // ブース個別の指定があればそちらを優先する
     const textSize = data.fontSize ?? fontSize;
 
     const rot = data.rotation ?? 0;
     // 回転しても左上がグリッド座標と一致するよう矩形をオフセット
-    const rectOffset = getBoothRectOffset(rot, widthPx, heightPx);
+    const tableOffset = getBoothRectOffset(rot, widthPx, heightPx);
+    // 案内図では椅子スペースを含めた長方形（位置はテーブルのまま）
+    const shown = getDisplayRect(
+        { x: tableOffset.x, y: tableOffset.y, w: widthPx, h: heightPx },
+        drawingMode, drawing, mmToPx(drawing.chairDepthMm),
+    );
+    const rectOffset = { x: shown.x, y: shown.y };
+    const shownH = shown.h;
+    const chairMarks = drawingMode === 'staff'
+        ? getChairMarks({ x: tableOffset.x, y: tableOffset.y, w: widthPx, h: heightPx }, data.chairs ?? 0, mmToPx(CHAIR_MARK_MM))
+        : [];
 
     // 文字は常に水平に読めるよう、グループの回転を打ち消す
     const swapped = rot === 90 || rot === 270;
-    const textAreaWidth  = Math.max(8, (swapped ? heightPx : widthPx) - 8);
-    const textAreaHeight = swapped ? widthPx : heightPx;
+    const textAreaHeight = swapped ? widthPx : shownH;
+    const textAreaWidthFixed = Math.max(8, (swapped ? shownH : widthPx) - 8);
 
     const strokeColor = isSelected ? '#f59e0b' : isColliding ? '#dc2626' : colors.stroke;
 
@@ -104,11 +129,16 @@ export default function BoothUnit({
             onTap={onClick}
             onTransformEnd={onTransformEnd}
         >
+            {chairMarks.map((c, i) => (
+                <Rect key={i} x={c.x} y={c.y} width={c.size} height={c.size}
+                    cornerRadius={c.size / 3} fill="#ffffff" stroke={colors.stroke}
+                    strokeWidth={1.5} listening={false} />
+            ))}
             <Rect
                 x={rectOffset.x}
                 y={rectOffset.y}
                 width={widthPx}
-                height={heightPx}
+                height={shownH}
                 fill={colors.fill}
                 stroke={strokeColor}
                 strokeWidth={isSelected || isColliding ? 3 : 2}
@@ -117,15 +147,16 @@ export default function BoothUnit({
             />
             <Text
                 x={rectOffset.x + widthPx / 2}
-                y={rectOffset.y + heightPx / 2}
-                offsetX={textAreaWidth / 2}
+                y={rectOffset.y + shownH / 2}
+                offsetX={textAreaWidthFixed / 2}
                 offsetY={textAreaHeight / 2}
                 rotation={-rot}
-                width={textAreaWidth}
+                width={textAreaWidthFixed}
                 height={textAreaHeight}
                 text={displayText}
-                fontSize={textSize}
+                fontSize={drawingMode === 'staff' && detail ? Math.max(6, textSize * 0.8) : textSize}
                 fontStyle="bold"
+                ellipsis
                 align="center"
                 verticalAlign="middle"
                 fill={colors.text}
