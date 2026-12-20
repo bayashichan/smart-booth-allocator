@@ -210,14 +210,19 @@ export interface DrawingSettings {
   chairSide: 'back' | 'front' | 'both';
   /** 案内図ではブース番号だけ書く（false なら番号＋出展者名） */
   guideNumberOnly: boolean;
+  /** 線の色を1色にそろえ、カテゴリは塗りつぶし色だけで分ける */
+  uniformStroke: boolean;
+  strokeColor: string;
   customerList: BoothListConfig;
   staffList: BoothListConfig;
 }
 
 export const DEFAULT_DRAWING: DrawingSettings = {
   chairDepthMm: 600,
-  chairSide: 'back',
+  chairSide: 'front',
   guideNumberOnly: true,
+  uniformStroke: true,
+  strokeColor: '#334155',
   customerList: { visible: true, x: 0, y: 0, fontSize: 16, scale: 1, columns: 2, title: 'ブース一覧' },
   staffList:    { visible: true, x: 0, y: 0, fontSize: 14, scale: 1, columns: 1, title: '設営一覧' },
 };

@@ -126,8 +126,22 @@ const parseWall = (wallRaw: string, sizeRaw: string): boolean => {
 
 /** 席タイプの表記を整える（「（壁側希望）」などの併記は外す） */
 export const parseBoothType = (raw: string): string | undefined => {
-    const s = normalize(raw).replace(/[（(][^）)]*[）)]/g, '').replace(/\s+/g, '').trim();
-    return s || undefined;
+    const n = normalize(raw).replace(/\s+/g, '');
+    // 「壁側」「内側」は席タイプの一部として残す（置き場所の判定に使う）
+    const zone = boothZoneFromText(n);
+    const base = n.replace(/[（(][^）)]*[）)]/g, '').replace(/壁側(希望)?|内側|島/g, '').replace(/[・\-－/／]+$/, '').trim();
+    if (!base && !zone) return undefined;
+    const label = zone === 'wall' ? '壁側' : zone === 'island' ? '内側' : '';
+    if (!label) return base;
+    return !base || base === 'ブース' ? `${label}ブース` : `${base}（${label}）`;
+};
+
+/** 申込タイプの表記から「壁側」か「内側」かを読む。どちらでもなければ undefined */
+export const boothZoneFromText = (raw: string): 'wall' | 'island' | undefined => {
+    const s = normalize(raw ?? '');
+    if (/内側|島|中央/.test(s)) return 'island';
+    if (/壁/.test(s)) return 'wall';
+    return undefined;
 };
 
 /** 電源の希望。「不要」「なし」は false、それ以外で中身があれば true とみなす */

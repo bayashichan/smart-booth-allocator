@@ -8,6 +8,7 @@ import {
 } from '@/utils/boothGeometry';
 import { distanceToNearestOutlet } from '@/utils/drawing';
 import { naturalCompare } from '@/utils/layoutAlgorithm';
+import { boothZoneFromText } from '@/utils/csvParser';
 
 /**
  * 配置テンプレート。
@@ -84,9 +85,13 @@ export const groupSeatTypes = (booths: Booth[], dims: DimensionSettings): SeatTy
     return [...map.values()].sort((a, b) => b.count - a.count);
 };
 
-/** 置き場所の初期値。ボディケア系や壁側希望が多いタイプは壁沿いにする */
-export const defaultPlacement = (g: SeatTypeGroup): SlotPlacement =>
-    /ボディケア|施術|マッサージ|壁/.test(g.key) || g.wallPreferred * 2 > g.count ? 'wall' : 'island';
+/** 置き場所の初期値。タイプ名の「壁側／内側」を優先し、無ければボディケア系や壁側希望が多いタイプを壁沿いにする */
+export const defaultPlacement = (g: SeatTypeGroup): SlotPlacement => {
+    // 申込タイプに「壁側」「内側」が書かれていればそれに従う
+    const zone = boothZoneFromText(g.key);
+    if (zone) return zone;
+    return /ボディケア|施術|マッサージ/.test(g.key) || g.wallPreferred * 2 > g.count ? 'wall' : 'island';
+};
 
 interface Venue {
     cols: number;

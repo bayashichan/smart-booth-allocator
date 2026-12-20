@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Stage, Layer, Line, Rect, Group, Text, Circle, Image as KonvaImage, Transformer } from 'react-konva';
-import BoothUnit, { resolveBoothColors, resolveCategoryColors, CHAIR_MARK_MM } from './BoothUnit';
+import BoothUnit, { resolveBoothColors, resolveCategoryColors, resolveDisplayColors, CHAIR_MARK_MM } from './BoothUnit';
 import ObstacleComponent from './ObstacleComponent';
 import EntranceComponent from './EntranceComponent';
 import TextLabelComponent from './TextLabelComponent';
@@ -27,8 +27,8 @@ import {
     buildListRows,
     getListLayout,
     listRowPos,
-    getDisplayRect,
-    getChairMarks,
+    computeChairMarks,
+    computeGuideRects,
     staffDetail,
 } from '@/utils/drawing';
 import { VALID_CATEGORIES } from '@/utils/csvParser';
@@ -298,8 +298,11 @@ export default function CanvasArea({
             .map(p => p.key)
             .filter(k => used.size === 0 || used.has(k))
             .filter(k => k !== 'その他' || legend.showOther);
-        return keys.map(key => ({ key, ...resolveCategoryColors(key, categoryColors) }));
-    }, [placedBooths, categoryColors, legend.showOther]);
+        return keys.map(key => {
+            const c = resolveCategoryColors(key, categoryColors);
+            return { key, ...c, stroke: drawing.uniformStroke ? drawing.strokeColor : c.stroke };
+        });
+    }, [placedBooths, categoryColors, legend.showOther, drawing.uniformStroke, drawing.strokeColor]);
 
     const legendLayout = useMemo(() => getLegendLayout(legendItems, legend), [legendItems, legend]);
     const isLegendShown = legend.visible && legendItems.length > 0;
@@ -323,6 +326,18 @@ export default function CanvasArea({
     const updateList = (patch: Partial<BoothListConfig>, opts?: ChangeOptions) =>
         onDrawingChange({ ...drawing, [listKey]: { ...listCfg, ...patch } }, opts);
     const showOutlets = mode === 'venue' || drawingMode === 'staff';
+    const chairMarks = useMemo(
+        () => (drawingMode === 'staff'
+            ? computeChairMarks(placedBooths, dims, CHAIR_MARK_MM, obstacles.map(getObstacleGridBounds))
+            : new Map<string, { x: number; y: number; size: number }[]>()),
+        [drawingMode, placedBooths, dims, obstacles],
+    );
+    const guideRects = useMemo(
+        () => (drawingMode === 'customer'
+            ? computeGuideRects(placedBooths, dims, drawing, 0.12, obstacles.map(getObstacleGridBounds))
+            : new Map()),
+        [drawingMode, placedBooths, dims, drawing, obstacles],
+    );
 
     // 壁・柱を避けるかどうか。会場の外周を「壁」で囲う描き方をしている場合は
     // 全ブースが警告になってしまうため、切り替えられるようにしてある。
@@ -525,13 +540,15 @@ export default function CanvasArea({
             const { width: widthMm, depth: depthMm } = getBoothSizeMm(bo, dims);
             const w = (widthMm / dims.gridUnitMm) * GRID_SIZE;
             const h = (depthMm / dims.gridUnitMm) * GRID_SIZE;
-            const colors = bo.isEmptySlot
-                ? { stroke: '#94a3b8', fill: '#f8fafc', text: '#64748b' }
-                : resolveBoothColors(bo, categoryColors);
+            const colors = resolveDisplayColors(bo, categoryColors, drawing);
             const rot = bo.rotation || 0;
             const table = getBoothRectOffset(rot, w, h);
-            const mmPx = (mm: number) => (mm / dims.gridUnitMm) * GRID_SIZE;
-            const r = getDisplayRect({ x: table.x, y: table.y, w, h }, drawingMode, drawing, mmPx(drawing.chairDepthMm));
+            const gr = drawingMode === 'customer' ? guideRects.get(bo.id) : undefined;
+            // 案内図は回転させず、重ならないよう計算済みの長方形（会場座標）で描く
+            const r = gr
+                ? { x: (gr.x - bo.x) * GRID_SIZE, y: (gr.y - bo.y) * GRID_SIZE, w: gr.w * GRID_SIZE, h: gr.h * GRID_SIZE }
+                : { x: table.x, y: table.y, w, h };
+            const rotSvg = gr ? 0 : rot;
             const detail = staffDetail(bo);
             const lines = bo.isEmptySlot ? [bo.seatNumber ?? '', '空き'] : drawingMode === 'customer'
                 ? (drawing.guideNumberOnly || !bo.seatNumber ? [bo.seatNumber || bo.name] : [bo.seatNumber, bo.name])
@@ -541,17 +558,14 @@ export default function CanvasArea({
             // 矩形の中心（グループ内座標）。文字は逆回転させて水平に保つ。
             const cx = r.x + r.w / 2;
             const cy = r.y + r.h / 2;
-            const chairs = drawingMode === 'staff'
-                ? getChairMarks({ x: table.x, y: table.y, w, h }, bo.chairs ?? 0, mmPx(CHAIR_MARK_MM))
-                    .map(c => `<rect x="${c.x}" y="${c.y}" width="${c.size}" height="${c.size}" rx="${c.size / 3}" fill="#ffffff" stroke="${colors.stroke}" stroke-width="1.5" />`).join('')
-                : '';
+            // 椅子は会場座標でまとめて描く（chairsSvg）
+            const inset = gr ? 0 : Math.min(2, w / 8, h / 8);
             const tspans = lines.map((ln, i) =>
                 `<tspan x="${cx}" dy="${i === 0 ? -((lines.length - 1) * 0.6) : 1.2}em">${escapeXml(String(ln))}</tspan>`).join('');
 
-            return `<g transform="translate(${bo.x * GRID_SIZE}, ${bo.y * GRID_SIZE}) rotate(${rot})">
-                ${chairs}
-                <rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="${colors.fill}" stroke="${colors.stroke}" stroke-width="2" rx="2" />
-                <text x="${cx}" y="${cy}" font-family="sans-serif" font-size="${textSize}px" font-weight="bold" fill="${colors.text}" text-anchor="middle" dominant-baseline="central" transform="rotate(${-rot}, ${cx}, ${cy})">${tspans}</text>
+            return `<g transform="translate(${bo.x * GRID_SIZE}, ${bo.y * GRID_SIZE}) rotate(${rotSvg})">
+                <rect x="${r.x + inset}" y="${r.y + inset}" width="${r.w - inset * 2}" height="${r.h - inset * 2}" fill="${colors.fill}" stroke="${colors.stroke}" stroke-width="2" rx="2" />
+                <text x="${cx}" y="${cy}" font-family="sans-serif" font-size="${textSize}px" font-weight="bold" fill="${colors.text}" text-anchor="middle" dominant-baseline="central" transform="rotate(${-rotSvg}, ${cx}, ${cy})">${tspans}</text>
             </g>`;
         }).join('\n');
 
@@ -616,6 +630,15 @@ export default function CanvasArea({
             }).join('\n')}
         </g>`;
 
+        const chairsSvg = [...chairMarks.entries()].map(([id, marks]) => {
+            const bo = placedBooths.find(x => x.id === id);
+            const stroke = bo ? resolveDisplayColors(bo, categoryColors, drawing).stroke : '#334155';
+            return marks.map(c => {
+                const sz = c.size * GRID_SIZE;
+                return `<rect x="${c.x * GRID_SIZE}" y="${c.y * GRID_SIZE}" width="${sz}" height="${sz}" rx="${sz / 3}" fill="#ffffff" stroke="${stroke}" stroke-width="1.5" />`;
+            }).join('');
+        }).join('\n');
+
         const outletsSvg = drawingMode !== 'staff' ? '' : outlets.map(o =>
             `<g transform="translate(${o.x * GRID_SIZE}, ${o.y * GRID_SIZE})"><circle r="11" fill="#fde047" stroke="#a16207" stroke-width="2" /><text font-family="sans-serif" font-size="13px" text-anchor="middle" dominant-baseline="central" fill="#713f12">⚡</text></g>`,
         ).join('\n');
@@ -628,7 +651,7 @@ export default function CanvasArea({
             ${listData.rows.map((row, i) => {
                 const p = listRowPos(LL, i);
                 const bo = placedBooths.find(x => x.id === row.boothId);
-                const c = bo ? resolveBoothColors(bo, categoryColors) : { fill: '#fff', stroke: '#999' };
+                const c = bo ? resolveDisplayColors(bo, categoryColors, drawing) : { fill: '#fff', stroke: '#999' };
                 const numX = p.x + LL.swatch + LL.gap;
                 const textX = numX + (LL.numW ? LL.numW + LL.gap : 0);
                 return `<rect x="${p.x}" y="${p.y + (LL.rowH - LL.swatch) / 2}" width="${LL.swatch}" height="${LL.swatch}" rx="2" fill="${c.fill}" stroke="${c.stroke}" stroke-width="1.5" />
@@ -643,6 +666,7 @@ export default function CanvasArea({
             ${venueSvg}
             ${obstaclesSvg}
             ${entrancesSvg}
+            ${chairsSvg}
             ${boothsSvg}
             ${outletsSvg}
             ${textLabelsSvg}
@@ -1773,13 +1797,13 @@ export default function CanvasArea({
                                         <select value={drawing.chairSide}
                                             onChange={(e) => onDrawingChange({ ...drawing, chairSide: e.target.value as DrawingSettings['chairSide'] })}
                                             className="border border-gray-200 rounded px-1 py-1 text-[11px] text-gray-900 bg-white">
-                                            <option value="back">奥側</option>
-                                            <option value="front">手前側</option>
+                                            <option value="front">通路側（おすすめ）</option>
+                                            <option value="back">奥側（椅子の位置）</option>
                                             <option value="both">両側</option>
                                         </select>
                                     </div>
                                     <p className="text-[10px] text-gray-400">
-                                        位置は実際のテーブルのまま、椅子の範囲まで含めた大きめの長方形で描きます（向き0°で奥側＝上）。
+                                        位置は実際のテーブルのまま、大きめの長方形で描きます。長方形どうしは重ならないよう自動で調整します（ロの字の島は「通路側」がきれいにそろいます）。
                                     </p>
                                     <label className="flex items-center gap-2 text-xs text-gray-700">
                                         <input type="checkbox" className="w-4 h-4" checked={drawing.guideNumberOnly}
@@ -1822,6 +1846,18 @@ export default function CanvasArea({
                                     </div>
                                     <p className="text-[10px] text-gray-400">図面上でドラッグして移動できます。</p>
                                 </div>
+                            )}
+                        </div>
+
+                        <div className="border-t border-gray-100 pt-2 space-y-1.5">
+                            <label className="flex items-center gap-2 text-xs text-gray-700">
+                                <input type="checkbox" className="w-4 h-4" checked={drawing.uniformStroke}
+                                    onChange={(e) => onDrawingChange({ ...drawing, uniformStroke: e.target.checked })} />
+                                線の色を1色にそろえる（カテゴリは塗りつぶし色で分ける）
+                            </label>
+                            {drawing.uniformStroke && (
+                                <ColorField label="線の色" value={drawing.strokeColor}
+                                    onChange={(hex) => onDrawingChange({ ...drawing, strokeColor: hex }, { coalesceKey: 'uniform-stroke' })} />
                             )}
                         </div>
 
@@ -2862,6 +2898,17 @@ export default function CanvasArea({
                                 stroke="#3b82f6" strokeWidth={1.5} dash={[6, 4]} listening={false}
                             />
                         )}
+                        {/* スタッフ用: 椅子マーク（重なるものは小さく・省く） */}
+                        {drawingMode === 'staff' && [...chairMarks.entries()].map(([id, marks]) => {
+                            const bo = placedBooths.find(x => x.id === id);
+                            const stroke = bo ? resolveDisplayColors(bo, categoryColors, drawing).stroke : '#334155';
+                            return marks.map((c, i) => (
+                                <Rect key={`${id}-chair-${i}`} x={c.x * GRID_SIZE} y={c.y * GRID_SIZE}
+                                    width={c.size * GRID_SIZE} height={c.size * GRID_SIZE}
+                                    cornerRadius={(c.size * GRID_SIZE) / 3} fill="#ffffff" stroke={stroke}
+                                    strokeWidth={1.5} listening={false} perfectDrawEnabled={false} />
+                            ));
+                        })}
                         {placedBooths.map(booth => (
                             <BoothUnit
                                 key={booth.id}
@@ -2874,6 +2921,7 @@ export default function CanvasArea({
                                 categoryColors={categoryColors}
                                 drawingMode={drawingMode}
                                 drawing={drawing}
+                                guideRect={guideRects.get(booth.id)}
                                 draggable={mode === 'booth' && !isSpacePanning}
                                 onClick={(e) => handleBoothClick(e, booth.id)}
                                 onDragStart={(e) => handleDragStartBooth(e, booth.id)}
@@ -3014,7 +3062,7 @@ export default function CanvasArea({
                                 {listData.rows.map((row, i) => {
                                     const p = listRowPos(listLayout, i);
                                     const bo = placedBooths.find(x => x.id === row.boothId);
-                                    const c = bo ? resolveBoothColors(bo, categoryColors) : { fill: '#fff', stroke: '#999' };
+                                    const c = bo ? resolveDisplayColors(bo, categoryColors, drawing) : { fill: '#fff', stroke: '#999' };
                                     const numX = p.x + listLayout.swatch + listLayout.gap;
                                     const textX = numX + (listLayout.numW ? listLayout.numW + listLayout.gap : 0);
                                     return (
