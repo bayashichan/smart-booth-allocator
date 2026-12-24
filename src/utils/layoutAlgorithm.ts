@@ -9,7 +9,7 @@ export interface AutoLayoutOptions extends Partial<DimensionSettings> {
  * 自然順ソート比較関数
  * 数字と文字が混在するブース番号に対応（例: 1, 2, 8a, 8b, 10, 11a）
  */
-const naturalCompare = (a: string, b: string): number => {
+export const naturalCompare = (a: string, b: string): number => {
     const tokenize = (s: string) => {
         const parts: Array<[number, string]> = [];
         s.replace(/(\d+)|(\D+)/g, (_, num, str) => {

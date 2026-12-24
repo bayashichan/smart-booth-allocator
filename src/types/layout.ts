@@ -11,8 +11,14 @@ export interface Booth {
   preferences: {
     wall: boolean; // 壁側希望
     nearEntrance?: boolean;
-    power?: boolean;
+    power?: boolean; // 電源（コンセント）が必要
   };
+  boothType?: string;    // 席タイプ（シートの表記。例: ボディケアブース大・オープンブース）
+  isEmptySlot?: boolean; // テンプレートで作った「まだ誰も入っていない席」
+  slotZone?: 'wall' | 'island'; // テンプレートで作った席の場所（壁沿い / 島）
+  chairs?: number;       // 必要な椅子の数
+  options?: string[];    // 申込オプション（延長コード・パーテーションなど）
+  note?: string;         // スタッフ向けメモ
   sizeMm?: { width: number; depth: number }; // 任意のサイズ (mm)
   color?: string;        // 後方互換用（旧データ）
   strokeColor?: string;  // 枠線色
@@ -67,6 +73,21 @@ export interface Entrance {
   /** 進入方向の矢印を描くか。未指定なら描く */
   showArrow?: boolean;
 }
+
+/** コンセント（電源）の位置。ブースの配置を妨げない目印。 */
+export interface Outlet {
+  id: string;
+  x: number; // グリッド座標（中心）
+  y: number;
+  label?: string;
+}
+
+/**
+ * 図面の種類。
+ * customer = お客様向け（どこに誰のブースがあるか）
+ * staff    = スタッフ設営用（電源・椅子・オプションも描く）
+ */
+export type DrawingMode = 'customer' | 'staff';
 
 export interface LayoutState {
   venue: Venue;
@@ -160,4 +181,48 @@ export interface SaveFile {
   boothFontSize?: number;
   // v4 以降。入口。古いデータには存在しないため任意。
   entrances?: Entrance[];
+  // v5 以降。コンセント位置と図面の描き分け設定。
+  outlets?: Outlet[];
+  drawing?: DrawingSettings;
+  /** Google ドライブ保存時に付ける名前 */
+  title?: string;
 }
+
+/** 図面上に置く一覧表（案内図ではブース一覧、スタッフ用では設営一覧） */
+export interface BoothListConfig {
+  visible: boolean;
+  x: number;        // ピクセル座標
+  y: number;
+  fontSize: number;
+  scale: number;
+  columns: number;  // 何列に分けて並べるか
+  title: string;
+}
+
+/** 図面の描き分け設定 */
+export interface DrawingSettings {
+  /**
+   * 案内図で、テーブルに足して描く椅子スペースの奥行 (mm)。
+   * 位置関係はそのままに、来場者が見やすい大きめの長方形にする。
+   */
+  chairDepthMm: number;
+  /** 椅子スペースをテーブルのどちら側に足すか（向き0度で back = 上側） */
+  chairSide: 'back' | 'front' | 'both';
+  /** 案内図ではブース番号だけ書く（false なら番号＋出展者名） */
+  guideNumberOnly: boolean;
+  /** 線の色を1色にそろえ、カテゴリは塗りつぶし色だけで分ける */
+  uniformStroke: boolean;
+  strokeColor: string;
+  customerList: BoothListConfig;
+  staffList: BoothListConfig;
+}
+
+export const DEFAULT_DRAWING: DrawingSettings = {
+  chairDepthMm: 600,
+  chairSide: 'front',
+  guideNumberOnly: true,
+  uniformStroke: true,
+  strokeColor: '#334155',
+  customerList: { visible: true, x: 0, y: 0, fontSize: 16, scale: 1, columns: 2, title: 'ブース一覧' },
+  staffList:    { visible: true, x: 0, y: 0, fontSize: 14, scale: 1, columns: 1, title: '設営一覧' },
+};

@@ -11,6 +11,10 @@ import {
   DimensionSettings,
   CategoryColorMap,
   LegendConfig,
+  Outlet,
+  DrawingMode,
+  DrawingSettings,
+  DEFAULT_DRAWING,
   DEFAULT_DIMENSIONS,
   DEFAULT_BACKGROUND_COLOR,
   DEFAULT_BOOTH_FONT_SIZE,
@@ -29,6 +33,10 @@ import {
 } from '@/utils/csvParser';
 import { autoLayout } from '@/utils/layoutAlgorithm';
 import NumberField from '@/components/NumberField';
+import { useDriveSync, DrivePanel, DriveBanner, DriveStatusBadge } from '@/components/DriveSync';
+import LayoutWizard, { type WizardSettings } from '@/components/LayoutWizard';
+import { generateTemplate, assignSlots, repairLayout, generateFromLines, groupSeatTypes, type SeatLine } from '@/utils/template';
+import { getBoothSizeMm, getObstacleGridBounds, getEntranceGridBounds } from '@/utils/boothGeometry';
 
 /** 大きな配列でも落ちないよう分割して base64 化する */
 function bytesToBase64(bytes: Uint8Array): string {
@@ -103,6 +111,8 @@ type Snapshot = {
   backgroundColor: string;
   legend: LegendConfig;
   seatFontSize: number;
+  outlets: Outlet[];
+  drawing: DrawingSettings;
 };
 
 type ChangeOptions = { coalesceKey?: string };
@@ -131,6 +141,12 @@ export default function Home() {
   const [legend, setLegend] = useState<LegendConfig>(DEFAULT_LEGEND);
   const [seatFontSize, setSeatFontSize] = useState(DEFAULT_BOOTH_FONT_SIZE);
   const [venueInputMode, setVenueInputMode] = useState<'grid' | 'mm'>('grid');
+  const [outlets, setOutlets] = useState<Outlet[]>([]);
+  const [drawing, setDrawing] = useState<DrawingSettings>(DEFAULT_DRAWING);
+  const [drawingMode, setDrawingMode] = useState<DrawingMode>('staff');
+  const [layoutTitle, setLayoutTitle] = useState('');
+  const [isWizardOpen, setIsWizardOpen] = useState(false);
+  const [wizardSettings, setWizardSettings] = useState<WizardSettings | undefined>(undefined);
 
   const [shareUrl, setShareUrl] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -151,7 +167,7 @@ export default function Home() {
   const stateRef   = useRef<Snapshot>({
     booths, obstacles, entrances, textLabels,
     venue: { cols: layoutCols, rows: layoutRows },
-    dims, categoryColors, backgroundColor, legend, seatFontSize,
+    dims, categoryColors, backgroundColor, legend, seatFontSize, outlets, drawing,
   });
   const isRestoringRef = useRef(false);
   const lastCoalesceRef = useRef<{ key: string; at: number } | null>(null);
@@ -162,10 +178,10 @@ export default function Home() {
     stateRef.current = {
       booths, obstacles, entrances, textLabels,
       venue: { cols: layoutCols, rows: layoutRows },
-      dims, categoryColors, backgroundColor, legend, seatFontSize,
+      dims, categoryColors, backgroundColor, legend, seatFontSize, outlets, drawing,
     };
   }, [booths, obstacles, entrances, textLabels, layoutCols, layoutRows, dims, categoryColors,
-      backgroundColor, legend, seatFontSize]);
+      backgroundColor, legend, seatFontSize, outlets, drawing]);
 
   const applySnapshot = (s: Snapshot) => {
     isRestoringRef.current = true;
@@ -180,6 +196,8 @@ export default function Home() {
     setBackgroundColor(s.backgroundColor);
     setLegend(s.legend);
     setSeatFontSize(s.seatFontSize);
+    setOutlets(s.outlets);
+    setDrawing(s.drawing);
     isRestoringRef.current = false;
   };
 
@@ -276,8 +294,19 @@ export default function Home() {
     snapshot({ coalesceKey: 'booth-font-size' }); setSeatFontSize(v);
   }, [snapshot]);
 
+  const setOutletsH = useCallback((v: Outlet[], opts?: ChangeOptions) => {
+    snapshot(opts); setOutlets(v);
+  }, [snapshot]);
+
+  const setDrawingH = useCallback((v: DrawingSettings, opts?: ChangeOptions) => {
+    snapshot(opts); setDrawing(v);
+  }, [snapshot]);
+
   const buildSaveFile = useCallback((): SaveFile => ({
-    version: 4,
+    version: 5,
+    title: layoutTitle || undefined,
+    outlets,
+    drawing,
     savedAt: new Date().toISOString(),
     booths, obstacles, textLabels,
     entrances,
@@ -288,7 +317,7 @@ export default function Home() {
     legend,
     boothFontSize: seatFontSize,
   }), [booths, obstacles, entrances, textLabels, layoutCols, layoutRows, dims, categoryColors,
-       backgroundColor, legend, seatFontSize]);
+       backgroundColor, legend, seatFontSize, outlets, drawing, layoutTitle]);
 
   const applySaveFile = useCallback((data: SaveFile) => {
     if (data.booths)     setBooths(data.booths);
@@ -311,6 +340,15 @@ export default function Home() {
       scale: Number.isFinite(nextLegend.scale) && nextLegend.scale > 0 ? nextLegend.scale : 1,
     });
     setSeatFontSize(data.boothFontSize ?? DEFAULT_BOOTH_FONT_SIZE);
+    // v5 から。コンセントと図面の描き分け設定。
+    setOutlets(data.outlets ?? []);
+    setDrawing({
+      ...DEFAULT_DRAWING,
+      ...(data.drawing ?? {}),
+      customerList: { ...DEFAULT_DRAWING.customerList, ...(data.drawing?.customerList ?? {}) },
+      staffList: { ...DEFAULT_DRAWING.staffList, ...(data.drawing?.staffList ?? {}) },
+    });
+    setLayoutTitle(data.title ?? '');
   }, []);
 
   // ─── 起動時: URL パラメータ or 自動保存の復元 ─────────────────────────────
@@ -358,6 +396,23 @@ export default function Home() {
     })();
   }, [applySaveFile]);
 
+  // ─── Google ドライブ自動保存 ──────────────────────────────────────────────
+  const [restored, setRestored] = useState(false);
+  useEffect(() => { setRestored(true); }, []);
+  const applyRemote = useCallback((data: SaveFile) => {
+    snapshot();
+    applySaveFile(data);
+    window.history.replaceState({}, '', '/');
+  }, [snapshot, applySaveFile]);
+  const drive = useDriveSync({
+    buildSaveFile,
+    applyRemote,
+    title: layoutTitle,
+    onTitleChange: setLayoutTitle,
+    onNotice: setNotice,
+    ready: restored,
+  });
+
   // ─── 自動保存（localStorage） ─────────────────────────────────────────────
   useEffect(() => {
     if (!hasRestoredRef.current) return;
@@ -374,7 +429,7 @@ export default function Home() {
 
   useEffect(() => {
     if (!notice) return;
-    const t = setTimeout(() => setNotice(''), 4000);
+    const t = setTimeout(() => setNotice(''), Math.min(20000, Math.max(4000, notice.length * 90)));
     return () => clearTimeout(t);
   }, [notice]);
 
@@ -479,32 +534,135 @@ export default function Home() {
     setBooths(autoLayout(booths, layoutRows, layoutCols, dims));
   };
 
-  // ─── AI 自動配置 ──────────────────────────────────────────────────────────
-  const handleAiLayout = async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const response = await fetch('/api/generate-layout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ booths, obstacles, entrances, width: layoutCols, height: layoutRows }),
-      });
-      if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        throw new Error(err.error || 'AI配置に失敗しました');
-      }
-      const layoutData = await response.json();
-      const newBooths = booths.map(b => {
-        const ai = layoutData.find((r: { id: string }) => r.id === b.id);
-        return ai ? { ...b, x: ai.x, y: ai.y, rotation: ai.rotation || 0, isPlaced: true } : b;
-      });
-      snapshot();
-      setBooths(newBooths);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'エラーが発生しました');
-    } finally {
-      setLoading(false);
+  // ─── 配置テンプレート（空席の枠を作る → 割り当て） ─────────────────────
+  const venueForLayout = { cols: layoutCols, rows: layoutRows, obstacles, entrances };
+
+  const handleCreateTemplate = (settings: WizardSettings) => {
+    setWizardSettings(settings);
+    const res = generateTemplate(booths, venueForLayout, dims, settings.template);
+    let next = res.booths;
+    let msg = `空席を作りました（壁沿い ${res.wallSlots}席 / ロの字島 ${res.islandCount}つ・${res.islandSlots}席）。`;
+    if (res.overflow) msg += ` 会場に入りきらない ${res.overflow}席は未配置です。通路幅や島の形を見直してください。`;
+    if (settings.autoAssign) {
+      const a = assignSlots(next, outlets, dims, settings.assign);
+      next = a.booths;
+      msg += ` ${a.assigned}人を割り当てました。`;
+      if (a.left) msg += ` 席が足りず ${a.left}人が未配置です。`;
+    } else {
+      msg += ' 席をタップして、誰を置くか選んでください。';
     }
+    snapshot();
+    setBooths(next);
+    setNotice(msg);
+    setIsWizardOpen(false);
+  };
+
+  const handleAssignOnly = (settings: WizardSettings) => {
+    setWizardSettings(settings);
+    const a = assignSlots(booths, outlets, dims, settings.assign);
+    snapshot();
+    setBooths(a.booths);
+    setNotice(`${a.assigned}人を空席に割り当てました。${a.left ? ` ${a.left}人は合う席が無く未配置です。` : ''}`);
+    setIsWizardOpen(false);
+  };
+
+  // ─── メモ・ラフ図（または言葉）の並べ方で空席を作る ─────────────────────
+  const handleSketch = async (image: string | null, instruction: string, settings: WizardSettings) => {
+    setWizardSettings(settings);
+    const u = dims.gridUnitMm;
+    const res = await fetch('/api/sketch-layout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        image, instruction,
+        venue: { widthMm: layoutCols * u, depthMm: layoutRows * u },
+        seatTypes: groupSeatTypes(booths, dims).map(g => ({ key: g.key, count: g.count, widthMm: g.widthMm, depthMm: g.depthMm })),
+        obstacles: obstacles.map(o => {
+          const r = getObstacleGridBounds(o);
+          return { x: Math.round(r.x * u), y: Math.round(r.y * u), w: Math.round(r.w * u), h: Math.round(r.h * u), type: o.type };
+        }),
+        entrances: entrances.map(e => {
+          const r = getEntranceGridBounds(e);
+          return { x: Math.round(r.x * u), y: Math.round(r.y * u), w: Math.round(r.w * u), h: Math.round(r.h * u) };
+        }),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'メモからの配置に失敗しました');
+    const r = generateFromLines(booths, venueForLayout, dims, data.lines as SeatLine[], settings.template.spare);
+    let next = r.booths;
+    let msg = `${image ? 'メモ' : '指示'}の形で空席を ${r.placed}席 作りました。`;
+    if (r.moved) msg += ` 重なりやはみ出しを ${r.moved}席 直しました。`;
+    if (r.overflow) msg += ` ${r.overflow}席は置き場所が無く未配置です。`;
+    if (settings.autoAssign) {
+      const a = assignSlots(next, outlets, dims, settings.assign);
+      next = a.booths;
+      msg += ` ${a.assigned}人を割り当てました。`;
+      if (a.left) msg += ` ${a.left}人が未配置です。`;
+    }
+    if (data.explanation) msg += `\nAI: ${data.explanation}`;
+    snapshot();
+    setBooths(next);
+    setNotice(msg);
+    setIsWizardOpen(false);
+  };
+
+  // ─── AI 自由配置（重なりはアプリ側で直す） ─────────────────────────────
+  const handleAiFree = async (instruction: string, aisleMm: number): Promise<string> => {
+    setError('');
+    const target = booths.filter(b => !b.isEmptySlot);
+    const response = await fetch('/api/generate-layout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        instruction,
+        aisleMm,
+        width: layoutCols,
+        height: layoutRows,
+        gridUnitMm: dims.gridUnitMm,
+        obstacles: obstacles.map(o => {
+          const r = getObstacleGridBounds(o);
+          return { x: r.x, y: r.y, w: r.w, h: r.h, type: o.type };
+        }),
+        entrances: entrances.map(e => {
+          const r = getEntranceGridBounds(e);
+          return { x: r.x, y: r.y, w: r.w, h: r.h };
+        }),
+        outlets: outlets.map(o => ({ x: o.x, y: o.y })),
+        booths: target.map(b => {
+          const { width, depth } = getBoothSizeMm(b, dims);
+          return {
+            id: b.id, name: b.name, seat: b.seatNumber, category: b.category, type: b.boothType,
+            w: Math.round((width / dims.gridUnitMm) * 100) / 100,
+            h: Math.round((depth / dims.gridUnitMm) * 100) / 100,
+            wall: b.preferences.wall, power: !!b.preferences.power,
+            nearEntrance: !!b.preferences.nearEntrance, chairs: b.chairs,
+          };
+        }),
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'AI配置に失敗しました');
+    const list: { id: string; x: number; y: number; rotation?: number }[] = data.placements ?? [];
+    const byId = new Map(list.map(p => [p.id, p]));
+    const rot = (r?: number): Booth['rotation'] => ([0, 90, 180, 270].includes(Number(r)) ? Number(r) : 0) as Booth['rotation'];
+    // AI 配置では空席の枠は使わないので外す
+    const placed = target.map(b => {
+      const p = byId.get(b.id);
+      return p && Number.isFinite(p.x) && Number.isFinite(p.y)
+        ? { ...b, x: Math.round(p.x * 2) / 2, y: Math.round(p.y * 2) / 2, rotation: rot(p.rotation), isPlaced: true }
+        : { ...b, isPlaced: false };
+    });
+    const fixed = repairLayout(placed, venueForLayout, dims);
+    snapshot();
+    setBooths(fixed.booths);
+    const parts = [data.explanation || 'AIが配置しました。'];
+    if (fixed.moved) parts.push(`重なり・はみ出しのあった ${fixed.moved}件は近くの空いている場所へ移しました。`);
+    const unplaced = fixed.booths.filter(b => b.isPlaced === false).length;
+    if (unplaced) parts.push(`${unplaced}件は置き場所が無く未配置です。`);
+    const msg = parts.join('\n');
+    setNotice(msg.split('\n')[0]);
+    return msg;
   };
 
   // ─── 共有URLを作る ────────────────────────────────────────────────────────
@@ -624,9 +782,9 @@ export default function Home() {
             <button onClick={handleAutoLayout} className={`${actionBtn} bg-purple-600 text-white active:bg-purple-700`}>
               自動配置
             </button>
-            <button onClick={handleAiLayout} disabled={loading}
-              className={`${actionBtn} bg-gradient-to-r from-indigo-500 to-pink-500 text-white disabled:opacity-60`}>
-              ✨ AI配置
+            <button onClick={() => setIsWizardOpen(true)}
+              className={`${actionBtn} bg-gradient-to-r from-indigo-500 to-pink-500 text-white`}>
+              ✨ 配置をつくる
             </button>
             <button onClick={handleShare} disabled={isSaving}
               className={`${actionBtn} bg-blue-600 text-white active:bg-blue-700 disabled:opacity-60`}>
@@ -637,6 +795,8 @@ export default function Home() {
               💾 保存
             </button>
           </div>
+
+          <DriveStatusBadge drive={drive} />
 
           {/* 設定は常に見える位置に固定（横スクロールの外） */}
           <button onClick={() => setIsPanelOpen(o => !o)}
@@ -722,6 +882,14 @@ export default function Home() {
               </label>
             </div>
 
+            {/* Google ドライブ */}
+            <div className="flex flex-col sm:flex-row gap-2 border-t border-gray-200 pt-3">
+              <span className="text-xs text-gray-600 font-semibold w-20 shrink-0">ドライブ保存</span>
+              <div className="flex-1 min-w-0">
+                <DrivePanel drive={drive} title={layoutTitle} />
+              </div>
+            </div>
+
             {/* スプレッドシート読み込み */}
             <div className="border-t border-gray-200 pt-3">
               <div className="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -785,8 +953,10 @@ export default function Home() {
           </div>
         )}
 
+        <DriveBanner drive={drive} />
+
         {(error || notice) && (
-          <p className={`text-xs px-1 ${error ? 'text-red-600' : 'text-green-700'}`}>
+          <p className={`text-xs px-1 whitespace-pre-wrap ${error ? 'text-red-600' : 'text-green-700'}`}>
             {error || notice}
             {error && (
               <button onClick={() => setError('')} className="ml-2 underline text-gray-500">閉じる</button>
@@ -888,6 +1058,9 @@ export default function Home() {
                           <th className="px-2 py-1 text-left font-medium">サイズ</th>
                           <th className="px-2 py-1 text-left font-medium">カテゴリ</th>
                           <th className="px-2 py-1 text-left font-medium">壁側</th>
+                          <th className="px-2 py-1 text-left font-medium">電源</th>
+                          <th className="px-2 py-1 text-left font-medium">椅子</th>
+                          <th className="px-2 py-1 text-left font-medium">オプション</th>
                         </tr>
                       </thead>
                       <tbody className="text-gray-800">
@@ -902,10 +1075,13 @@ export default function Home() {
                             <td className="px-2 py-1 whitespace-nowrap">{b.seatNumber ?? '—'}</td>
                             <td className="px-2 py-1 max-w-[10rem] truncate">{b.name}</td>
                             <td className="px-2 py-1 whitespace-nowrap">
-                              {b.sizeMm ? `${b.sizeMm.width}×${b.sizeMm.depth}` : `${b.size}卓`}
+                              {b.boothType ?? (b.sizeMm ? `${b.sizeMm.width}×${b.sizeMm.depth}` : `${b.size}卓`)}
                             </td>
                             <td className="px-2 py-1 whitespace-nowrap">{b.category}</td>
                             <td className="px-2 py-1">{b.preferences.wall ? '○' : ''}</td>
+                            <td className="px-2 py-1">{b.preferences.power ? '⚡' : ''}</td>
+                            <td className="px-2 py-1">{b.chairs ?? ''}</td>
+                            <td className="px-2 py-1 max-w-[8rem] truncate">{b.options?.join('、') ?? ''}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -932,6 +1108,25 @@ export default function Home() {
             </p>
           </div>
         </div>
+      )}
+
+      {/* ── 配置をつくる（テンプレート＋AI） ─────────────────────────── */}
+      {isWizardOpen && (
+        <LayoutWizard
+          booths={booths}
+          obstacles={obstacles}
+          entrances={entrances}
+          outlets={outlets}
+          venueCols={layoutCols}
+          venueRows={layoutRows}
+          dims={dims}
+          initial={wizardSettings}
+          onCreate={handleCreateTemplate}
+          onAssignOnly={handleAssignOnly}
+          onAiFree={handleAiFree}
+          onSketch={handleSketch}
+          onClose={() => setIsWizardOpen(false)}
+        />
       )}
 
       {/* ── 共有URL モーダル ─────────────────────────────────────────── */}
@@ -972,6 +1167,7 @@ export default function Home() {
           onModeChange={setMode}
           venueCols={layoutCols}
           venueRows={layoutRows}
+          onVenueSizeMmChange={(w, d) => { setVenueWidthMm(w); setVenueDepthMm(d); }}
           dims={dims}
           categoryColors={categoryColors}
           onCategoryColorsChange={setCategoryColorsH}
@@ -981,6 +1177,12 @@ export default function Home() {
           onBackgroundColorChange={setBackgroundColorH}
           legend={legend}
           onLegendChange={setLegendH}
+          outlets={outlets}
+          onOutletsChange={setOutletsH}
+          drawingMode={drawingMode}
+          onDrawingModeChange={setDrawingMode}
+          drawing={drawing}
+          onDrawingChange={setDrawingH}
         />
       </div>
     </main>

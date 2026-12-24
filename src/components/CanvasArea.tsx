@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Stage, Layer, Line, Rect, Group, Text, Image as KonvaImage, Transformer } from 'react-konva';
-import BoothUnit, { resolveBoothColors, resolveCategoryColors } from './BoothUnit';
+import { Stage, Layer, Line, Rect, Group, Text, Circle, Image as KonvaImage, Transformer } from 'react-konva';
+import BoothUnit, { resolveBoothColors, resolveCategoryColors, resolveDisplayColors, CHAIR_MARK_MM } from './BoothUnit';
 import ObstacleComponent from './ObstacleComponent';
 import EntranceComponent from './EntranceComponent';
 import TextLabelComponent from './TextLabelComponent';
@@ -17,8 +17,22 @@ import {
     CategoryColorMap,
     LegendConfig,
     VendorCategory,
+    Outlet,
+    DrawingMode,
+    DrawingSettings,
+    BoothListConfig,
     DEFAULT_BACKGROUND_COLOR,
 } from '@/types/layout';
+import {
+    buildListRows,
+    getListLayout,
+    listRowPos,
+    computeChairMarks,
+    computeGuideRects,
+    staffDetail,
+} from '@/utils/drawing';
+import { VALID_CATEGORIES } from '@/utils/csvParser';
+import { assignToSlot, vacateSlot, seatTypeKey } from '@/utils/template';
 import {
     getBoothSizeMm,
     getBoothGridBounds,
@@ -76,6 +90,8 @@ interface CanvasAreaProps {
     onModeChange: (mode: 'booth' | 'venue') => void;
     venueCols: number;
     venueRows: number;
+    /** 図面の寸法を読み取ったとき、会場の広さ (mm) を変える */
+    onVenueSizeMmChange?: (widthMm: number, depthMm: number) => void;
     dims: DimensionSettings;
     categoryColors: CategoryColorMap;
     onCategoryColorsChange: (colors: CategoryColorMap) => void;
@@ -85,13 +101,19 @@ interface CanvasAreaProps {
     onBackgroundColorChange: (color: string) => void;
     legend: LegendConfig;
     onLegendChange: (legend: LegendConfig, opts?: ChangeOptions) => void;
+    outlets: Outlet[];
+    onOutletsChange: (outlets: Outlet[], opts?: ChangeOptions) => void;
+    drawingMode: DrawingMode;
+    onDrawingModeChange: (mode: DrawingMode) => void;
+    drawing: DrawingSettings;
+    onDrawingChange: (drawing: DrawingSettings, opts?: ChangeOptions) => void;
 }
 
-type ToolType = 'none' | 'wall' | 'column' | 'entrance' | 'eraser' | 'text';
+type ToolType = 'none' | 'wall' | 'column' | 'entrance' | 'outlet' | 'eraser' | 'text';
 
 const TOOLS_BY_MODE: Record<'booth' | 'venue', ToolType[]> = {
     booth: ['none', 'text'],
-    venue: ['none', 'wall', 'column', 'entrance', 'eraser', 'text'],
+    venue: ['none', 'wall', 'column', 'entrance', 'outlet', 'eraser', 'text'],
 };
 
 const CATEGORY_PRESETS: { key: VendorCategory; def: string }[] = [
@@ -162,6 +184,7 @@ export default function CanvasArea({
     onModeChange,
     venueCols,
     venueRows,
+    onVenueSizeMmChange,
     dims,
     categoryColors,
     onCategoryColorsChange,
@@ -171,6 +194,12 @@ export default function CanvasArea({
     onBackgroundColorChange,
     legend,
     onLegendChange,
+    outlets,
+    onOutletsChange,
+    drawingMode,
+    onDrawingModeChange,
+    drawing,
+    onDrawingChange,
 }: CanvasAreaProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const internalStageRef = useRef<any>(null);
@@ -272,11 +301,46 @@ export default function CanvasArea({
             .map(p => p.key)
             .filter(k => used.size === 0 || used.has(k))
             .filter(k => k !== 'その他' || legend.showOther);
-        return keys.map(key => ({ key, ...resolveCategoryColors(key, categoryColors) }));
-    }, [placedBooths, categoryColors, legend.showOther]);
+        return keys.map(key => {
+            const c = resolveCategoryColors(key, categoryColors);
+            return { key, ...c, stroke: drawing.uniformStroke ? drawing.strokeColor : c.stroke };
+        });
+    }, [placedBooths, categoryColors, legend.showOther, drawing.uniformStroke, drawing.strokeColor]);
 
     const legendLayout = useMemo(() => getLegendLayout(legendItems, legend), [legendItems, legend]);
     const isLegendShown = legend.visible && legendItems.length > 0;
+
+    // ── 一覧表（案内図: ブース一覧 / スタッフ用: 設営一覧） ──
+    const listKey: 'customerList' | 'staffList' = drawingMode === 'staff' ? 'staffList' : 'customerList';
+    const listCfg = drawing[listKey];
+    const listData = useMemo(() => buildListRows(placedBooths, drawingMode, outlets), [placedBooths, drawingMode, outlets]);
+    const listLayout = useMemo(() => getListLayout(listData.rows, listData.summary, listCfg), [listData, listCfg]);
+    const isListShown = listCfg.visible && listData.rows.length > 0;
+    // まだ動かしていなければ会場の右外（凡例があればその下）に置く
+    const listPos = useMemo(() => {
+        if (listCfg.x !== 0 || listCfg.y !== 0) return { x: listCfg.x, y: listCfg.y };
+        return {
+            x: venueCols * GRID_SIZE + GRID_SIZE,
+            y: isLegendShown && legend.x >= venueCols * GRID_SIZE
+                ? legend.y + legendLayout.height * legend.scale + GRID_SIZE
+                : 0,
+        };
+    }, [listCfg.x, listCfg.y, venueCols, isLegendShown, legend.x, legend.y, legend.scale, legendLayout.height]);
+    const updateList = (patch: Partial<BoothListConfig>, opts?: ChangeOptions) =>
+        onDrawingChange({ ...drawing, [listKey]: { ...listCfg, ...patch } }, opts);
+    const showOutlets = mode === 'venue' || drawingMode === 'staff';
+    const chairMarks = useMemo(
+        () => (drawingMode === 'staff'
+            ? computeChairMarks(placedBooths, dims, CHAIR_MARK_MM, obstacles.map(getObstacleGridBounds))
+            : new Map<string, { x: number; y: number; size: number }[]>()),
+        [drawingMode, placedBooths, dims, obstacles],
+    );
+    const guideRects = useMemo(
+        () => (drawingMode === 'customer'
+            ? computeGuideRects(placedBooths, dims, drawing, 0.12, obstacles.map(getObstacleGridBounds))
+            : new Map()),
+        [drawingMode, placedBooths, dims, drawing, obstacles],
+    );
 
     // 壁・柱を避けるかどうか。会場の外周を「壁」で囲う描き方をしている場合は
     // 全ブースが警告になってしまうため、切り替えられるようにしてある。
@@ -347,6 +411,17 @@ export default function CanvasArea({
             include(legend.x, legend.y,
                 legendLayout.width * legend.scale, legendLayout.height * legend.scale);
         }
+        if (isListShown) {
+            include(listPos.x, listPos.y, listLayout.width * listCfg.scale, listLayout.height * listCfg.scale);
+        }
+        if (drawingMode === 'customer') {
+            // 椅子スペースの分だけ外にはみ出すことがある
+            const extra = (drawing.chairDepthMm / dims.gridUnitMm) * GRID_SIZE;
+            minX -= extra; minY -= extra; maxX += extra; maxY += extra;
+        } else {
+            outlets.forEach(o => include(o.x * GRID_SIZE - 12, o.y * GRID_SIZE - 12, 24, 24));
+            minY -= (CHAIR_MARK_MM / dims.gridUnitMm) * GRID_SIZE;
+        }
 
         const pad = GRID_SIZE;
         return {
@@ -356,7 +431,9 @@ export default function CanvasArea({
             height: Math.max(GRID_SIZE, maxY - minY + pad * 2),
         };
     }, [placedBooths, obstacles, entrances, textLabels, dims, venueCols, venueRows,
-        isLegendShown, legend.x, legend.y, legend.scale, legendLayout.width, legendLayout.height]);
+        isLegendShown, legend.x, legend.y, legend.scale, legendLayout.width, legendLayout.height,
+        isListShown, listPos, listLayout.width, listLayout.height, listCfg.scale, drawingMode,
+        drawing.chairDepthMm, outlets]);
 
     /** 全体が画面に収まるようズーム・位置を調整 */
     const fitToView = useCallback(() => {
@@ -453,7 +530,7 @@ export default function CanvasArea({
         if (!dataUrl) return;
 
         const link = document.createElement('a');
-        link.download = `booth-layout-${new Date().toISOString().slice(0, 10)}.png`;
+        link.download = `${drawingMode === 'staff' ? 'staff-layout' : 'guide-map'}-${new Date().toISOString().slice(0, 10)}.png`;
         link.href = dataUrl;
         link.click();
     };
@@ -466,18 +543,32 @@ export default function CanvasArea({
             const { width: widthMm, depth: depthMm } = getBoothSizeMm(bo, dims);
             const w = (widthMm / dims.gridUnitMm) * GRID_SIZE;
             const h = (depthMm / dims.gridUnitMm) * GRID_SIZE;
-            const colors = resolveBoothColors(bo, categoryColors);
+            const colors = resolveDisplayColors(bo, categoryColors, drawing);
             const rot = bo.rotation || 0;
-            const off = getBoothRectOffset(rot, w, h);
-            const text = escapeXml(bo.seatNumber || bo.name);
-            const textSize = bo.fontSize ?? seatFontSize;
+            const table = getBoothRectOffset(rot, w, h);
+            const gr = drawingMode === 'customer' ? guideRects.get(bo.id) : undefined;
+            // 案内図は回転させず、重ならないよう計算済みの長方形（会場座標）で描く
+            const r = gr
+                ? { x: (gr.x - bo.x) * GRID_SIZE, y: (gr.y - bo.y) * GRID_SIZE, w: gr.w * GRID_SIZE, h: gr.h * GRID_SIZE }
+                : { x: table.x, y: table.y, w, h };
+            const rotSvg = gr ? 0 : rot;
+            const detail = staffDetail(bo);
+            const lines = bo.isEmptySlot ? [bo.seatNumber ?? '', '空き'] : drawingMode === 'customer'
+                ? (drawing.guideNumberOnly || !bo.seatNumber ? [bo.seatNumber || bo.name] : [bo.seatNumber, bo.name])
+                : [bo.seatNumber ? `${bo.seatNumber} ${bo.name}` : bo.name, detail].filter(Boolean);
+            const baseSize = bo.fontSize ?? seatFontSize;
+            const textSize = drawingMode === 'staff' && detail ? Math.max(6, baseSize * 0.8) : baseSize;
             // 矩形の中心（グループ内座標）。文字は逆回転させて水平に保つ。
-            const cx = off.x + w / 2;
-            const cy = off.y + h / 2;
+            const cx = r.x + r.w / 2;
+            const cy = r.y + r.h / 2;
+            // 椅子は会場座標でまとめて描く（chairsSvg）
+            const inset = gr ? 0 : Math.min(2, w / 8, h / 8);
+            const tspans = lines.map((ln, i) =>
+                `<tspan x="${cx}" dy="${i === 0 ? -((lines.length - 1) * 0.6) : 1.2}em">${escapeXml(String(ln))}</tspan>`).join('');
 
-            return `<g transform="translate(${bo.x * GRID_SIZE}, ${bo.y * GRID_SIZE}) rotate(${rot})">
-                <rect x="${off.x}" y="${off.y}" width="${w}" height="${h}" fill="${colors.fill}" stroke="${colors.stroke}" stroke-width="2" rx="2" />
-                <text x="${cx}" y="${cy}" font-family="sans-serif" font-size="${textSize}px" font-weight="bold" fill="${colors.text}" text-anchor="middle" dominant-baseline="central" transform="rotate(${-rot}, ${cx}, ${cy})">${text}</text>
+            return `<g transform="translate(${bo.x * GRID_SIZE}, ${bo.y * GRID_SIZE}) rotate(${rotSvg})">
+                <rect x="${r.x + inset}" y="${r.y + inset}" width="${r.w - inset * 2}" height="${r.h - inset * 2}" fill="${colors.fill}" stroke="${colors.stroke}" stroke-width="2" rx="2" />
+                <text x="${cx}" y="${cy}" font-family="sans-serif" font-size="${textSize}px" font-weight="bold" fill="${colors.text}" text-anchor="middle" dominant-baseline="central" transform="rotate(${-rotSvg}, ${cx}, ${cy})">${tspans}</text>
             </g>`;
         }).join('\n');
 
@@ -542,22 +633,55 @@ export default function CanvasArea({
             }).join('\n')}
         </g>`;
 
+        const chairsSvg = [...chairMarks.entries()].map(([id, marks]) => {
+            const bo = placedBooths.find(x => x.id === id);
+            const stroke = bo ? resolveDisplayColors(bo, categoryColors, drawing).stroke : '#334155';
+            return marks.map(c => {
+                const sz = c.size * GRID_SIZE;
+                return `<rect x="${c.x * GRID_SIZE}" y="${c.y * GRID_SIZE}" width="${sz}" height="${sz}" rx="${sz / 3}" fill="#ffffff" stroke="${stroke}" stroke-width="1.5" />`;
+            }).join('');
+        }).join('\n');
+
+        const outletsSvg = drawingMode !== 'staff' ? '' : outlets.map(o =>
+            `<g transform="translate(${o.x * GRID_SIZE}, ${o.y * GRID_SIZE})"><circle r="11" fill="#fde047" stroke="#a16207" stroke-width="2" /><text font-family="sans-serif" font-size="13px" text-anchor="middle" dominant-baseline="central" fill="#713f12">⚡</text></g>`,
+        ).join('\n');
+
+        const LL = listLayout;
+        const listSvg = !isListShown ? '' : `<g transform="translate(${listPos.x}, ${listPos.y}) scale(${listCfg.scale})">
+            <rect x="0" y="0" width="${LL.width}" height="${LL.height}" rx="${Math.round(LL.fs / 2)}" fill="#ffffff" fill-opacity="0.95" stroke="#94a3b8" stroke-width="1.5" />
+            ${listCfg.title ? `<text x="${LL.pad}" y="${LL.pad + LL.titleH / 2}" font-family="sans-serif" font-size="${LL.fs * 1.1}px" font-weight="bold" fill="#1e293b" dominant-baseline="central">${escapeXml(listCfg.title)}</text>` : ''}
+            ${listData.summary.map((line, i) => `<text x="${LL.pad}" y="${LL.pad + LL.titleH + i * LL.rowH + LL.rowH / 2}" font-family="sans-serif" font-size="${LL.fs}px" fill="#334155" dominant-baseline="central">${escapeXml(line)}</text>`).join('\n')}
+            ${listData.rows.map((row, i) => {
+                const p = listRowPos(LL, i);
+                const bo = placedBooths.find(x => x.id === row.boothId);
+                const c = bo ? resolveDisplayColors(bo, categoryColors, drawing) : { fill: '#fff', stroke: '#999' };
+                const numX = p.x + LL.swatch + LL.gap;
+                const textX = numX + (LL.numW ? LL.numW + LL.gap : 0);
+                return `<rect x="${p.x}" y="${p.y + (LL.rowH - LL.swatch) / 2}" width="${LL.swatch}" height="${LL.swatch}" rx="2" fill="${c.fill}" stroke="${c.stroke}" stroke-width="1.5" />
+            <text x="${numX}" y="${p.y + LL.rowH / 2}" font-family="sans-serif" font-size="${LL.fs}px" font-weight="bold" fill="#0f172a" dominant-baseline="central">${escapeXml(row.number)}</text>
+            <text x="${textX}" y="${p.y + LL.rowH / 2}" font-family="sans-serif" font-size="${LL.fs}px" fill="#334155" dominant-baseline="central">${escapeXml(row.text)}</text>`;
+            }).join('\n')}
+        </g>`;
+
         const svgString = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${b.x} ${b.y} ${b.width} ${b.height}" width="${Math.round(b.width)}" height="${Math.round(b.height)}">
             <rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" fill="${backgroundColor}" />
             ${bgSvg}
             ${venueSvg}
             ${obstaclesSvg}
             ${entrancesSvg}
+            ${chairsSvg}
             ${boothsSvg}
+            ${outletsSvg}
             ${textLabelsSvg}
             ${legendSvg}
+            ${listSvg}
         </svg>`;
 
         const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = `booth-layout-${new Date().toISOString().slice(0, 10)}.svg`;
+        link.download = `${drawingMode === 'staff' ? 'staff-layout' : 'guide-map'}-${new Date().toISOString().slice(0, 10)}.svg`;
         link.click();
         URL.revokeObjectURL(url);
     };
@@ -857,15 +981,129 @@ export default function CanvasArea({
     });
 
     // --- 下絵をbase64に変換 ---
-    const getBgImageBase64 = (): string | null => {
-        if (!bgImage) return null;
+    // AIに送る用。大きな写真は送信上限を超えるので、長辺 2000px の JPEG に縮める（結果は画像比の千分率なので精度は変わらない）
+    const imageToDataUrl = (img: HTMLImageElement): string | null => {
+        const k = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight));
         const canvas = document.createElement('canvas');
-        canvas.width  = bgImage.naturalWidth;
-        canvas.height = bgImage.naturalHeight;
+        canvas.width  = Math.round(img.naturalWidth * k);
+        canvas.height = Math.round(img.naturalHeight * k);
         const ctx = canvas.getContext('2d');
         if (!ctx) return null;
-        ctx.drawImage(bgImage, 0, 0);
-        return canvas.toDataURL('image/png');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', 0.9);
+    };
+    const getBgImageBase64 = (): string | null => (bgImage ? imageToDataUrl(bgImage) : null);
+
+    // --- 会場図面をAIで読み取る（寸法→縮尺・会場の広さ、柱・壁）。言葉の補足もつけられる ---
+    type BgCfg = typeof bgConfig;
+    const [isReadingDims, setIsReadingDims] = useState(false);
+    const [importDialog, setImportDialog] = useState(false);
+    const [importNote, setImportNote] = useState('');
+    const [importScale, setImportScale] = useState(true);
+    const [importObstacles, setImportObstacles] = useState(true);
+
+    /** 寸法を読み取って縮尺を合わせる。合わせた下絵の設定を返す（合わせなければ null） */
+    const autoScaleFromDimensions = async (img: HTMLImageElement, dataUrl: string, note: string): Promise<BgCfg | null> => {
+        const res = await fetch('/api/read-dimensions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ image: dataUrl, instruction: note }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '寸法の読み取りに失敗しました');
+        if (!data.found) {
+            alert('図面から寸法を読み取れませんでした。補足欄に「横幅は18m」のように書いて読み直すか、「縮尺合せ」で長さがわかっている2点をタップして合わせてください。');
+            return null;
+        }
+        const imgW = img.width, imgH = img.height;
+        const v = data.venue as { x: number; y: number; width: number; height: number };
+        const venuePxW = (v.width / 1000) * imgW;
+        const venuePxH = (v.height / 1000) * imgH;
+        const scale = ((data.widthMm / dims.gridUnitMm) * GRID_SIZE) / venuePxW;
+        // 奥行きが読めなければ、図面の縦横比から求める
+        const depthFromImage = ((venuePxH * scale) / GRID_SIZE) * dims.gridUnitMm;
+        const depthMm: number = data.heightMm > 0 ? data.heightMm : Math.round(depthFromImage / 100) * 100;
+        const mismatch = data.heightMm > 0 && Math.abs(depthFromImage / data.heightMm - 1) > 0.1;
+        const fmt = (n: number) => Math.round(n).toLocaleString('ja-JP');
+        const msg =
+            `図面の寸法を読み取りました。\n\n横幅 ${fmt(data.widthMm)} mm × 奥行き ${fmt(depthMm)} mm` +
+            (data.heightMm > 0 ? '' : '（奥行きは図面の縦横比から計算）') +
+            (data.evidence ? `\n根拠: ${data.evidence}` : '') +
+            (mismatch ? '\n\n※ 横と奥行きの寸法の比率が図面の見た目と合いません。読み間違いの可能性があります。' : '') +
+            '\n\nこの寸法で下絵の縮尺と会場の広さを合わせますか？';
+        if (!window.confirm(msg)) return null;
+        const next: BgCfg = {
+            ...bgConfig,
+            x: -(v.x / 1000) * imgW * scale,
+            y: -(v.y / 1000) * imgH * scale,
+            scaleX: scale,
+            scaleY: scale,
+            rotation: 0,
+        };
+        setBgConfig(next);
+        onVenueSizeMmChange?.(data.widthMm, depthMm);
+        setIsBgEditing(false);
+        return next;
+    };
+
+    /** 柱・壁を読み取り、下絵の置き場所に合わせて会場に置く */
+    const detectObstacles = async (img: HTMLImageElement, dataUrl: string, note: string, cfg: BgCfg): Promise<number> => {
+        const res = await fetch('/api/analyze-venue', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ image: dataUrl, provider: aiProvider, instruction: note }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || '柱・壁の読み取りに失敗しました');
+        const raw: { id: string; type: Obstacle['type']; x: number; y: number; width: number; height: number }[] =
+            Array.isArray(data) ? data : (data.obstacles || []);
+        // 画像に対する千分率 → 下絵の置き場所・縮尺・回転を反映して会場のマス目に直す
+        const imgW = img.width * cfg.scaleX;
+        const imgH = img.height * cfg.scaleY;
+        const rad = (cfg.rotation * Math.PI) / 180;
+        const cos = Math.cos(rad), sin = Math.sin(rad);
+        const newObstacles: Obstacle[] = raw.map(o => {
+            const lx = (o.x / 1000) * imgW, ly = (o.y / 1000) * imgH;
+            return {
+                id: o.id,
+                type: o.type,
+                x: (cfg.x + lx * cos - ly * sin) / GRID_SIZE,
+                y: (cfg.y + lx * sin + ly * cos) / GRID_SIZE,
+                width: Math.max(0.1, ((o.width / 1000) * imgW) / GRID_SIZE),
+                height: Math.max(0.1, ((o.height / 1000) * imgH) / GRID_SIZE),
+                rotation: cfg.rotation,
+            };
+        });
+        onObstaclesChange([...obstacles, ...newObstacles]);
+        return newObstacles.length;
+    };
+
+    const runVenueImport = async () => {
+        if (!bgImage) return;
+        const dataUrl = imageToDataUrl(bgImage);
+        if (!dataUrl) { alert('下絵の読み込みに失敗しました'); return; }
+        setImportDialog(false);
+        setIsReadingDims(true);
+        const done: string[] = [];
+        try {
+            let cfg: BgCfg = bgConfig;
+            if (importScale) {
+                const scaled = await autoScaleFromDimensions(bgImage, dataUrl, importNote);
+                if (scaled) { cfg = scaled; done.push('縮尺と会場の広さを合わせました'); }
+            }
+            if (importObstacles) {
+                const n = await detectObstacles(bgImage, dataUrl, importNote, cfg);
+                done.push(`壁・柱・使わない場所を ${n}個 置きました。ずれている物は選んで直すか、消してください`);
+            }
+            if (done.length) alert(done.join('。\n') + '。');
+        } catch (err: unknown) {
+            alert(`図面の読み取り: ${err instanceof Error ? err.message : 'エラーが発生しました'}` +
+                (done.length ? `\n（${done.join('、')}）` : '') + '\n「縮尺合せ」で手動で合わせることもできます。');
+        } finally {
+            setIsReadingDims(false);
+        }
     };
 
     // --- Background Image Handlers ---
@@ -881,6 +1119,8 @@ export default function CanvasArea({
                 setBgConfig({ x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 0.5 });
                 setIsBgEditing(true);
                 setActiveTool('none');
+                // 読み込んだらすぐ、AIで読み取るか聞く（言葉の補足もここで書ける）
+                setImportDialog(true);
             };
         };
         reader.readAsDataURL(file);
@@ -1014,6 +1254,9 @@ export default function CanvasArea({
         if (existingObs) onObstaclesChange(obstacles.filter(o => o.id !== existingObs.id));
         const existingEnt = findEntranceAt(gx, gy);
         if (existingEnt) onEntrancesChange(entrances.filter(en => en.id !== existingEnt.id));
+        // コンセントはマスの中心付近をなぞったら消す
+        const near = outlets.filter(o => Math.hypot(o.x - (gx + 0.5), o.y - (gy + 0.5)) < 1);
+        if (near.length) onOutletsChange(outlets.filter(o => !near.includes(o)));
     };
 
     const handleMouseDown = (e: any) => {
@@ -1110,6 +1353,17 @@ export default function CanvasArea({
         if (mode === 'venue' && activeTool === 'none') {
             setSelectedObstacleId(null);
             setSelectedEntranceId(null);
+            return;
+        }
+
+        if (mode === 'venue' && activeTool === 'outlet') {
+            // コンセントはタップした位置に1つ置く（半マス単位に丸める）
+            const pos = stage.getPointerPosition();
+            if (pos) {
+                const x = Math.round(((pos.x - stage.x()) / stage.scaleX() / GRID_SIZE) * 2) / 2;
+                const y = Math.round(((pos.y - stage.y()) / stage.scaleY() / GRID_SIZE) * 2) / 2;
+                onOutletsChange([...outlets, { id: `outlet-${Date.now()}`, x, y }]);
+            }
             return;
         }
 
@@ -1512,6 +1766,8 @@ export default function CanvasArea({
     };
 
     const selectedBooth = booths.find(b => b.id === selectedBoothId);
+    const updateBooth = (id: string, patch: Partial<Booth>, coalesceKey?: string) =>
+        onBoothsChange(booths.map(b => (b.id === id ? { ...b, ...patch } : b)), coalesceKey ? { coalesceKey } : undefined);
     const stageDraggable =
         !isBgEditing && !isCalibrating &&
         (isSpacePanning || (mode === 'booth' ? activeTool !== 'text' : activeTool === 'none'));
@@ -1643,6 +1899,87 @@ export default function CanvasArea({
                             </label>
                         </div>
 
+                        <div className="border-t border-gray-100 pt-2 space-y-2">
+                            <p className="text-[11px] font-semibold text-gray-500">
+                                図面の種類: {drawingMode === 'customer' ? '案内図（来場者向け）' : 'スタッフ用（設営）'}
+                                <span className="font-normal text-gray-400">（左下で切替）</span>
+                            </p>
+                            {drawingMode === 'customer' ? (
+                                <div className="space-y-1.5">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-xs text-gray-600 whitespace-nowrap">椅子スペース</span>
+                                        <NumberField value={drawing.chairDepthMm} min={0} max={3000} step={50}
+                                            onCommit={(n) => onDrawingChange({ ...drawing, chairDepthMm: Math.max(0, Math.min(3000, Math.round(n))) })}
+                                            aria-label="椅子スペースの奥行"
+                                            className="w-16 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
+                                        <span className="text-[10px] text-gray-400">mm</span>
+                                        <select value={drawing.chairSide}
+                                            onChange={(e) => onDrawingChange({ ...drawing, chairSide: e.target.value as DrawingSettings['chairSide'] })}
+                                            className="border border-gray-200 rounded px-1 py-1 text-[11px] text-gray-900 bg-white">
+                                            <option value="front">通路側（おすすめ）</option>
+                                            <option value="back">奥側（椅子の位置）</option>
+                                            <option value="both">両側</option>
+                                        </select>
+                                    </div>
+                                    <p className="text-[10px] text-gray-400">
+                                        位置は実際のテーブルのまま、大きめの長方形で描きます。長方形どうしは重ならないよう自動で調整します（ロの字の島は「通路側」がきれいにそろいます）。
+                                    </p>
+                                    <label className="flex items-center gap-2 text-xs text-gray-700">
+                                        <input type="checkbox" className="w-4 h-4" checked={drawing.guideNumberOnly}
+                                            onChange={(e) => onDrawingChange({ ...drawing, guideNumberOnly: e.target.checked })} />
+                                        ブースには番号だけを書く（名前は一覧表へ）
+                                    </label>
+                                </div>
+                            ) : (
+                                <p className="text-[10px] text-gray-400">
+                                    テーブルは実寸。椅子（□）、⚡電源、オプション、メモを描きます。コンセントは「会場編集」で置けます。
+                                </p>
+                            )}
+                            <label className="flex items-center gap-2 text-xs text-gray-700">
+                                <input type="checkbox" className="w-4 h-4" checked={listCfg.visible}
+                                    onChange={(e) => updateList({ visible: e.target.checked })} />
+                                {drawingMode === 'customer' ? 'ブース一覧表を図面に置く' : '設営一覧表を図面に置く'}
+                            </label>
+                            {listCfg.visible && (
+                                <div className="space-y-1.5 pl-1">
+                                    <label className="flex items-center gap-2 text-xs text-gray-600">
+                                        見出し
+                                        <input type="text" value={listCfg.title}
+                                            onChange={(e) => updateList({ title: e.target.value }, { coalesceKey: `${listKey}-title` })}
+                                            className="flex-1 min-w-0 border border-gray-200 rounded px-2 py-1 text-xs text-gray-900 bg-white" />
+                                    </label>
+                                    <div className="flex items-center gap-2 text-xs text-gray-600">
+                                        文字
+                                        <NumberField value={listCfg.fontSize} min={6} max={120} step={1}
+                                            onCommit={(n) => updateList({ fontSize: clampFontSize(n) })}
+                                            className="w-12 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
+                                        列数
+                                        <NumberField value={listCfg.columns} min={1} max={8} step={1}
+                                            onCommit={(n) => updateList({ columns: Math.max(1, Math.min(8, Math.round(n))) })}
+                                            className="w-10 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
+                                        倍率
+                                        <NumberField value={Math.round(listCfg.scale * 100)} min={20} max={500} step={5}
+                                            onCommit={(n) => updateList({ scale: clampLegendScale(n / 100) })}
+                                            className="w-12 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
+                                        %
+                                    </div>
+                                    <p className="text-[10px] text-gray-400">図面上でドラッグして移動できます。</p>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="border-t border-gray-100 pt-2 space-y-1.5">
+                            <label className="flex items-center gap-2 text-xs text-gray-700">
+                                <input type="checkbox" className="w-4 h-4" checked={drawing.uniformStroke}
+                                    onChange={(e) => onDrawingChange({ ...drawing, uniformStroke: e.target.checked })} />
+                                線の色を1色にそろえる（カテゴリは塗りつぶし色で分ける）
+                            </label>
+                            {drawing.uniformStroke && (
+                                <ColorField label="線の色" value={drawing.strokeColor}
+                                    onChange={(hex) => onDrawingChange({ ...drawing, strokeColor: hex }, { coalesceKey: 'uniform-stroke' })} />
+                            )}
+                        </div>
+
                         <div className="border-t border-gray-100 pt-2">
                             <ColorField
                                 label="背景色（図面の地色。出力にも反映）"
@@ -1761,6 +2098,7 @@ export default function CanvasArea({
                                 { tool: 'wall'   as ToolType, label: '壁ペン',   ring: 'bg-orange-100 ring-orange-300' },
                                 { tool: 'column' as ToolType, label: '柱ペン',   ring: 'bg-orange-100 ring-orange-300' },
                                 { tool: 'entrance' as ToolType, label: '入口',   ring: 'bg-teal-100 ring-teal-300' },
+                                { tool: 'outlet' as ToolType, label: '⚡コンセント', ring: 'bg-yellow-100 ring-yellow-300' },
                                 { tool: 'eraser' as ToolType, label: '消しゴム', ring: 'bg-red-100 ring-red-300' },
                                 { tool: 'text'   as ToolType, label: 'テキスト', ring: 'bg-purple-100 ring-purple-300' },
                             ]).map(({ tool, label, ring }) => (
@@ -1880,6 +2218,12 @@ export default function CanvasArea({
                                         className={`shrink-0 px-2 py-2 rounded-lg min-w-[3.5rem] text-[10px] font-medium ${isCalibrating ? 'bg-green-100 ring-2 ring-green-300 text-green-700' : 'text-gray-700 active:bg-gray-100'}`}>
                                         縮尺合せ
                                     </button>
+                                    <button disabled={isReadingDims}
+                                        onClick={() => setImportDialog(true)}
+                                        className="shrink-0 px-2 py-2 rounded-lg min-w-[3.5rem] text-[10px] font-medium text-blue-700 active:bg-blue-50 disabled:opacity-50"
+                                        title="図面の寸法・柱・壁をAIが読み取ります。言葉で補足もできます">
+                                        {isReadingDims ? '読取中…' : 'AIで読取'}
+                                    </button>
                                     <button onClick={() => {
                                         if (window.confirm('下絵を削除しますか？')) { setBgImage(null); setIsBgEditing(false); }
                                     }}
@@ -1900,7 +2244,59 @@ export default function CanvasArea({
             </div>
 
             {/* ── 選択中ブースのパネル ──────────────────────────────────── */}
-            {selectedBooth && selectedBoothIds.size <= 1 && mode === 'booth' && (
+            {/* ── 空席パネル: ここに誰を置くか選ぶ ───────────────────────── */}
+            {selectedBooth?.isEmptySlot && selectedBoothIds.size <= 1 && mode === 'booth' && (() => {
+                const type = seatTypeKey(selectedBooth);
+                const waiting = booths.filter(b => !b.isEmptySlot && b.isPlaced === false);
+                const same  = waiting.filter(b => seatTypeKey(b) === type);
+                const other = waiting.filter(b => seatTypeKey(b) !== type);
+                const assign = (exId: string) => {
+                    onBoothsChange(assignToSlot(booths, selectedBooth.id, exId));
+                };
+                const btn = (b: Booth, dim: boolean) => (
+                    <button key={b.id} onClick={() => assign(b.id)}
+                        className={`shrink-0 px-2.5 py-2 rounded-lg border text-xs text-left max-w-full truncate ${dim ? 'border-gray-200 bg-white text-gray-500' : 'border-sky-300 bg-sky-50 text-gray-900 active:bg-sky-100'}`}>
+                        {b.preferences.power ? '⚡' : ''}{b.preferences.wall ? '🧱' : ''}{b.name}
+                        <span className="text-[10px] text-gray-400 ml-1">{b.category}{dim ? `・${seatTypeKey(b)}` : ''}</span>
+                    </button>
+                );
+                return (
+                    <div className={panelClass}>
+                        <div className="flex justify-between items-center mb-2 border-b pb-2">
+                            <h3 className="font-bold text-gray-900 truncate">空席 {selectedBooth.seatNumber}</h3>
+                            <button onClick={() => { setSelectedBoothId(null); setSelectedBoothIds(new Set()); }}
+                                className="w-8 h-8 shrink-0 text-gray-400 active:text-gray-700">✕</button>
+                        </div>
+                        <p className="text-xs text-gray-600 mb-2">
+                            席タイプ: <b>{type}</b>{selectedBooth.slotZone === 'wall' ? '（壁沿い）' : '（島）'}<br />
+                            ここに置く出展者をタップしてください。
+                        </p>
+                        {waiting.length === 0 ? (
+                            <p className="text-xs text-gray-400">未配置の出展者がいません。シートを読み込むと選べます。</p>
+                        ) : (
+                            <div className="flex flex-col gap-1.5 max-h-[30vh] lg:max-h-[45vh] overflow-y-auto">
+                                {same.map(b => btn(b, false))}
+                                {other.length > 0 && <p className="text-[10px] text-gray-400 mt-1">別の席タイプ</p>}
+                                {other.map(b => btn(b, true))}
+                            </div>
+                        )}
+                        <div className="grid grid-cols-2 gap-2 mt-3">
+                            <button onClick={rotateSelectedBooths}
+                                className="py-2.5 bg-blue-50 active:bg-blue-100 text-blue-700 rounded-lg text-sm font-medium">⟳ 90度回転</button>
+                            <button onClick={deleteSelectedBooths}
+                                className="py-2.5 bg-red-50 active:bg-red-100 text-red-700 rounded-lg text-sm font-medium">🗑 この席を削除</button>
+                        </div>
+                        <div className="mt-2">
+                            <label className="text-xs text-gray-700 block mb-1">席番号</label>
+                            <input type="text" value={selectedBooth.seatNumber || ''}
+                                onChange={(e) => updateBooth(selectedBooth.id, { seatNumber: e.target.value || undefined }, `booth-seat-${selectedBooth.id}`)}
+                                className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
+                        </div>
+                    </div>
+                );
+            })()}
+
+            {selectedBooth && !selectedBooth.isEmptySlot && selectedBoothIds.size <= 1 && mode === 'booth' && (
                 <div className={panelClass}>
                     <div className="flex justify-between items-center mb-2 border-b pb-2">
                         <h3 className="font-bold text-gray-900 truncate">{selectedBooth.name}</h3>
@@ -1929,6 +2325,59 @@ export default function CanvasArea({
                         </div>
 
                         <div>
+                            <label className="text-xs text-gray-700 block mb-1">カテゴリ</label>
+                            <select value={selectedBooth.category}
+                                onChange={(e) => updateBooth(selectedBooth.id, { category: e.target.value as VendorCategory })}
+                                className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white">
+                                {VALID_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                            </select>
+                        </div>
+
+                        <div className="border border-amber-200 bg-amber-50/50 rounded-lg p-2 space-y-2">
+                            <p className="text-[11px] font-semibold text-amber-800">設営情報（スタッフ用図面・AI配置で使用）</p>
+                            <div className="flex flex-wrap gap-x-4 gap-y-1">
+                                <label className="flex items-center gap-1.5 text-xs text-gray-800">
+                                    <input type="checkbox" className="w-4 h-4" checked={!!selectedBooth.preferences.power}
+                                        onChange={(e) => updateBooth(selectedBooth.id, { preferences: { ...selectedBooth.preferences, power: e.target.checked } })} />
+                                    ⚡ 電源が必要
+                                </label>
+                                <label className="flex items-center gap-1.5 text-xs text-gray-800">
+                                    <input type="checkbox" className="w-4 h-4" checked={selectedBooth.preferences.wall}
+                                        onChange={(e) => updateBooth(selectedBooth.id, { preferences: { ...selectedBooth.preferences, wall: e.target.checked } })} />
+                                    壁側希望
+                                </label>
+                                <label className="flex items-center gap-1.5 text-xs text-gray-800">
+                                    <input type="checkbox" className="w-4 h-4" checked={!!selectedBooth.preferences.nearEntrance}
+                                        onChange={(e) => updateBooth(selectedBooth.id, { preferences: { ...selectedBooth.preferences, nearEntrance: e.target.checked } })} />
+                                    入口の近く
+                                </label>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <label className="text-xs text-gray-700 shrink-0">椅子</label>
+                                <NumberField value={selectedBooth.chairs ?? 0} min={0} max={20} step={1}
+                                    onCommit={(n) => updateBooth(selectedBooth.id, { chairs: Math.max(0, Math.min(20, Math.round(n))) })}
+                                    aria-label="椅子の数"
+                                    className="w-16 border rounded px-2 py-1.5 text-sm text-right text-gray-900 bg-white" />
+                                <span className="text-[10px] text-gray-500">脚</span>
+                            </div>
+                            <div>
+                                <label className="text-xs text-gray-700 block mb-1">オプション（読点区切り）</label>
+                                <input type="text" value={(selectedBooth.options ?? []).join('、')}
+                                    onChange={(e) => updateBooth(selectedBooth.id, {
+                                        options: e.target.value.split(/[、,，]/).map(x => x.trim()).filter(Boolean),
+                                    }, `booth-options-${selectedBooth.id}`)}
+                                    placeholder="例: 延長コード、パーテーション"
+                                    className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
+                            </div>
+                            <div>
+                                <label className="text-xs text-gray-700 block mb-1">スタッフメモ</label>
+                                <input type="text" value={selectedBooth.note ?? ''}
+                                    onChange={(e) => updateBooth(selectedBooth.id, { note: e.target.value || undefined }, `booth-note-${selectedBooth.id}`)}
+                                    className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
+                            </div>
+                        </div>
+
+                        <div>
                             <label className="text-xs text-gray-700 block mb-1">出展者を入れ替え</label>
                             <select
                                 value={selectedBooth.id}
@@ -1940,6 +2389,7 @@ export default function CanvasArea({
                                     const pick = (b: Booth) => ({
                                         name: b.name, category: b.category, seatNumber: b.seatNumber,
                                         preferences: b.preferences, color: b.color,
+                                        chairs: b.chairs, options: b.options, note: b.note,
                                         strokeColor: b.strokeColor, fillColor: b.fillColor, textColor: b.textColor,
                                     });
                                     // 2つの座席の中身だけを入れ替える（位置はそのまま）
@@ -2014,6 +2464,11 @@ export default function CanvasArea({
                             <button onClick={unplaceSelectedBooths}
                                 className="py-2.5 bg-amber-50 active:bg-amber-100 text-amber-700 rounded-lg text-sm font-medium">
                                 ⇩ 未配置に戻す
+                            </button>
+                            <button onClick={() => onBoothsChange(vacateSlot(booths, selectedBooth.id))}
+                                title="席はそのまま残し、出展者だけを未配置に戻します"
+                                className="py-2.5 bg-slate-50 active:bg-slate-100 text-slate-700 rounded-lg text-xs font-medium">
+                                ◻ 空席にする
                             </button>
                             {selectedBooth.sizeMm && (
                                 <button
@@ -2356,6 +2811,48 @@ export default function CanvasArea({
                 </div>
             )}
 
+            {/* ── 会場図面の読み取りダイアログ ───────────────────────────── */}
+            {importDialog && bgImage && (
+                <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 sm:p-4">
+                    <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-xl shadow-2xl p-4 space-y-3">
+                        <div className="flex items-start gap-2">
+                            <div className="flex-1">
+                                <h3 className="text-base font-bold text-gray-800">✨ 会場図面をAIで読み取る</h3>
+                                <p className="text-xs text-gray-500 mt-0.5">図面に書かれた寸法から縮尺と会場の広さを合わせ、壁や柱を会場に置きます。</p>
+                            </div>
+                            <button onClick={() => setImportDialog(false)} className="w-9 h-9 shrink-0 text-gray-400" aria-label="閉じる">✕</button>
+                        </div>
+                        <label className="block">
+                            <span className="text-xs font-semibold text-gray-700">AIへの補足（任意）</span>
+                            <textarea value={importNote} onChange={e => setImportNote(e.target.value)} rows={3}
+                                placeholder="例: 寸法の単位はcm。横幅は18m。右上の倉庫と舞台は使わないので配置しない。下側が入口"
+                                className="mt-1 w-full border border-gray-300 rounded px-3 py-2 text-sm text-gray-900" />
+                        </label>
+                        <div className="space-y-1.5">
+                            <label className="flex items-center gap-2 text-sm text-gray-800">
+                                <input type="checkbox" checked={importScale} onChange={e => setImportScale(e.target.checked)} className="w-4 h-4" />
+                                寸法を読んで縮尺と会場の広さを合わせる
+                            </label>
+                            <label className="flex items-center gap-2 text-sm text-gray-800">
+                                <input type="checkbox" checked={importObstacles} onChange={e => setImportObstacles(e.target.checked)} className="w-4 h-4" />
+                                壁・柱・使わない場所を読み取って置く
+                            </label>
+                        </div>
+                        <div className="flex gap-2">
+                            <button onClick={runVenueImport} disabled={!importScale && !importObstacles}
+                                className="flex-1 h-11 rounded-lg bg-blue-600 text-white text-sm font-bold disabled:opacity-50">
+                                読み取る
+                            </button>
+                            <button onClick={() => setImportDialog(false)}
+                                className="h-11 px-4 rounded-lg border border-gray-300 text-sm text-gray-600">
+                                あとで
+                            </button>
+                        </div>
+                        <p className="text-[10px] text-gray-400">あとから、下絵のツールバーの「AIで読取」か右下のボタンでも読み取れます。</p>
+                    </div>
+                </div>
+            )}
+
             {/* ── AI解析パネル（会場編集モード） ────────────────────────── */}
             {mode === 'venue' && bgImage && (
                 <div className="absolute bottom-3 right-2 z-20 bg-white rounded-xl shadow-lg border border-blue-100 overflow-hidden w-40">
@@ -2368,46 +2865,38 @@ export default function CanvasArea({
                         ))}
                     </div>
                     <button
-                        className="px-3 py-2.5 w-full text-left active:bg-blue-50"
-                        onClick={async () => {
-                            const base64 = getBgImageBase64();
-                            if (!base64) { alert('下絵の読み込みに失敗しました'); return; }
-                            if (!window.confirm('下絵を解析して障害物を追加しますか？')) return;
-                            try {
-                                const res = await fetch('/api/analyze-venue', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ image: base64, provider: aiProvider }),
-                                });
-                                if (!res.ok) {
-                                    const err = await res.json().catch(() => ({}));
-                                    throw new Error(err.error || '解析失敗');
-                                }
-                                const data = await res.json();
-                                const newObstacles = Array.isArray(data) ? data : (data.obstacles || []);
-                                onObstaclesChange([...obstacles, ...newObstacles]);
-                                alert(`${newObstacles.length}個のオブジェクトを検出しました`);
-                            } catch (err: any) {
-                                alert(`エラー: ${err.message || 'エラーが発生しました'}`);
-                            }
-                        }}
+                        className="px-3 py-2.5 w-full text-left active:bg-blue-50 disabled:opacity-50"
+                        disabled={isReadingDims}
+                        onClick={() => setImportDialog(true)}
                     >
-                        <span className="font-bold text-sm text-blue-600">✨ 下絵を解析</span>
-                        <span className="block text-[10px] text-gray-400">縮尺調整後に実行</span>
+                        <span className="font-bold text-sm text-blue-600">{isReadingDims ? '読み取り中…' : '✨ 図面をAIで読取'}</span>
+                        <span className="block text-[10px] text-gray-400">寸法・柱・壁。言葉で補足も可</span>
                     </button>
                 </div>
             )}
 
             {/* ── 左下: エクスポート ────────────────────────────────────── */}
-            <div className="absolute bottom-3 left-2 z-20 flex gap-2">
+            <div className="absolute bottom-3 left-2 z-20 flex gap-2 items-center">
+                <div className="bg-white shadow-lg rounded-xl p-1 flex border border-gray-200" role="group" aria-label="図面の種類">
+                    {([
+                        { v: 'customer' as DrawingMode, label: '案内図', on: 'bg-sky-600 text-white' },
+                        { v: 'staff' as DrawingMode, label: 'スタッフ用', on: 'bg-amber-600 text-white' },
+                    ]).map(o => (
+                        <button key={o.v} onClick={() => onDrawingModeChange(o.v)}
+                            title={o.v === 'customer' ? '来場者向け：椅子込みの長方形にブース番号＋一覧表' : '設営用：実寸・椅子・電源・オプション'}
+                            className={`px-2.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap ${drawingMode === o.v ? o.on : 'text-gray-600 active:bg-gray-100'}`}>
+                            {o.label}
+                        </button>
+                    ))}
+                </div>
                 <button onClick={() => { clearSelection(); setPendingExport('png'); }}
                     disabled={pendingExport !== null}
                     className="px-3 py-2.5 bg-emerald-600 active:bg-emerald-700 disabled:opacity-60 text-white rounded-xl shadow-lg text-xs font-semibold"
-                    title="レイアウト全体を高画質 PNG で保存">PNG保存</button>
+                    title="表示中の図面を高画質 PNG で保存">PNG<span className="hidden sm:inline">保存</span></button>
                 <button onClick={() => { clearSelection(); setPendingExport('svg'); }}
                     disabled={pendingExport !== null}
                     className="px-3 py-2.5 bg-indigo-600 active:bg-indigo-700 disabled:opacity-60 text-white rounded-xl shadow-lg text-xs font-semibold"
-                    title="レイアウト全体をベクター (SVG) で保存">SVG保存</button>
+                    title="表示中の図面をベクター (SVG) で保存">SVG<span className="hidden sm:inline">保存</span></button>
             </div>
 
             {/* ── 操作ヒント ────────────────────────────────────────────── */}
@@ -2418,6 +2907,7 @@ export default function CanvasArea({
                         : isBgEditing ? '下絵を調整中：グリッドに合わせてください'
                         : activeTool === 'text' ? 'キャンバスをタップしてテキストを追加'
                         : activeTool === 'entrance' ? 'ドラッグした範囲が入口になります'
+                        : activeTool === 'outlet' ? 'タップした位置にコンセントを置きます'
                         : activeTool !== 'none' ? 'ドラッグでなぞると連続配置'
                         : '移動モード'}
                 </div>
@@ -2555,6 +3045,17 @@ export default function CanvasArea({
                                 stroke="#3b82f6" strokeWidth={1.5} dash={[6, 4]} listening={false}
                             />
                         )}
+                        {/* スタッフ用: 椅子マーク（重なるものは小さく・省く） */}
+                        {drawingMode === 'staff' && [...chairMarks.entries()].map(([id, marks]) => {
+                            const bo = placedBooths.find(x => x.id === id);
+                            const stroke = bo ? resolveDisplayColors(bo, categoryColors, drawing).stroke : '#334155';
+                            return marks.map((c, i) => (
+                                <Rect key={`${id}-chair-${i}`} x={c.x * GRID_SIZE} y={c.y * GRID_SIZE}
+                                    width={c.size * GRID_SIZE} height={c.size * GRID_SIZE}
+                                    cornerRadius={(c.size * GRID_SIZE) / 3} fill="#ffffff" stroke={stroke}
+                                    strokeWidth={1.5} listening={false} perfectDrawEnabled={false} />
+                            ));
+                        })}
                         {placedBooths.map(booth => (
                             <BoothUnit
                                 key={booth.id}
@@ -2565,6 +3066,9 @@ export default function CanvasArea({
                                 isSelected={selectedBoothIds.has(booth.id)}
                                 isColliding={problemBoothIds.has(booth.id)}
                                 categoryColors={categoryColors}
+                                drawingMode={drawingMode}
+                                drawing={drawing}
+                                guideRect={guideRects.get(booth.id)}
                                 draggable={mode === 'booth' && !isSpacePanning}
                                 onClick={(e) => handleBoothClick(e, booth.id)}
                                 onDragStart={(e) => handleDragStartBooth(e, booth.id)}
@@ -2593,6 +3097,25 @@ export default function CanvasArea({
                                     ? oldBox : newBox}
                         />
                     </Layer>
+
+                    {showOutlets && (
+                        <Layer listening={mode === 'venue' && activeTool === 'none'}>
+                            {outlets.map(o => (
+                                <Group key={o.id} x={o.x * GRID_SIZE} y={o.y * GRID_SIZE}
+                                    draggable={mode === 'venue' && activeTool === 'none' && !isSpacePanning}
+                                    onDragEnd={(e) => {
+                                        const x = Math.round((e.target.x() / GRID_SIZE) * 2) / 2;
+                                        const y = Math.round((e.target.y() / GRID_SIZE) * 2) / 2;
+                                        e.target.position({ x: x * GRID_SIZE, y: y * GRID_SIZE });
+                                        onOutletsChange(outlets.map(p => p.id === o.id ? { ...p, x, y } : p));
+                                    }}>
+                                    <Circle radius={11} fill="#fde047" stroke="#a16207" strokeWidth={2} perfectDrawEnabled={false} />
+                                    <Text text="⚡" fontSize={13} width={22} height={22} offsetX={11} offsetY={11}
+                                        align="center" verticalAlign="middle" fill="#713f12" listening={false} />
+                                </Group>
+                            ))}
+                        </Layer>
+                    )}
 
                     <Layer>
                         {textLabels.map(label => (
@@ -2651,6 +3174,54 @@ export default function CanvasArea({
                                                 text={it.key} fontSize={legendLayout.fs} fill="#334155"
                                                 listening={false}
                                             />
+                                        </React.Fragment>
+                                    );
+                                })}
+                            </Group>
+                        )}
+
+                        {/* 一覧表（案内図: ブース一覧 / スタッフ用: 設営一覧） */}
+                        {isListShown && (
+                            <Group
+                                x={listPos.x} y={listPos.y}
+                                scaleX={listCfg.scale} scaleY={listCfg.scale}
+                                draggable={!isSpacePanning && activeTool === 'none'}
+                                onDragEnd={(e) => updateList({ x: Math.round(e.target.x()), y: Math.round(e.target.y()) })}
+                            >
+                                <Rect
+                                    width={listLayout.width} height={listLayout.height}
+                                    fill="rgba(255,255,255,0.95)" cornerRadius={Math.round(listLayout.fs / 2)}
+                                    stroke="#94a3b8" strokeWidth={1.5}
+                                    shadowColor="#0f172a" shadowOpacity={0.15} shadowBlur={8} shadowOffsetY={2}
+                                    perfectDrawEnabled={false}
+                                />
+                                {listCfg.title && (
+                                    <Text x={listLayout.pad} y={listLayout.pad} height={listLayout.titleH}
+                                        verticalAlign="middle" text={listCfg.title} fontSize={listLayout.fs * 1.1}
+                                        fontStyle="bold" fill="#1e293b" listening={false} />
+                                )}
+                                {listData.summary.map((line, i) => (
+                                    <Text key={`sum-${i}`} x={listLayout.pad}
+                                        y={listLayout.pad + listLayout.titleH + i * listLayout.rowH}
+                                        height={listLayout.rowH} verticalAlign="middle"
+                                        text={line} fontSize={listLayout.fs} fill="#334155" listening={false} />
+                                ))}
+                                {listData.rows.map((row, i) => {
+                                    const p = listRowPos(listLayout, i);
+                                    const bo = placedBooths.find(x => x.id === row.boothId);
+                                    const c = bo ? resolveDisplayColors(bo, categoryColors, drawing) : { fill: '#fff', stroke: '#999' };
+                                    const numX = p.x + listLayout.swatch + listLayout.gap;
+                                    const textX = numX + (listLayout.numW ? listLayout.numW + listLayout.gap : 0);
+                                    return (
+                                        <React.Fragment key={row.key}>
+                                            <Rect x={p.x} y={p.y + (listLayout.rowH - listLayout.swatch) / 2}
+                                                width={listLayout.swatch} height={listLayout.swatch} cornerRadius={2}
+                                                fill={c.fill} stroke={c.stroke} strokeWidth={1.5} listening={false} />
+                                            <Text x={numX} y={p.y} height={listLayout.rowH} verticalAlign="middle"
+                                                text={row.number} fontSize={listLayout.fs} fontStyle="bold"
+                                                fill="#0f172a" listening={false} />
+                                            <Text x={textX} y={p.y} height={listLayout.rowH} verticalAlign="middle"
+                                                text={row.text} fontSize={listLayout.fs} fill="#334155" listening={false} />
                                         </React.Fragment>
                                     );
                                 })}
