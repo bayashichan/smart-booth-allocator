@@ -8,6 +8,13 @@ import EntranceComponent from './EntranceComponent';
 import TextLabelComponent from './TextLabelComponent';
 import NumberField from './NumberField';
 import ColorField from './ColorField';
+import { Dialog, PanelHeader, Segmented } from './ui';
+import {
+    AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical,
+    BrickWall, ChevronUp, DoorOpen, Download, Eraser, Eye, EyeOff, Image as ImageIcon, ImagePlus, LayoutGrid, Maximize, Minus,
+    MousePointer2, Move, Plug, Plus, Redo2, RotateCw, Ruler, ScanLine, SlidersHorizontal, Square, Trash2, TriangleAlert, Type,
+    Undo2, UserMinus,
+} from 'lucide-react';
 import {
     Booth,
     Obstacle,
@@ -107,6 +114,11 @@ interface CanvasAreaProps {
     onDrawingModeChange: (mode: DrawingMode) => void;
     drawing: DrawingSettings;
     onDrawingChange: (drawing: DrawingSettings, opts?: ChangeOptions) => void;
+    onAutoLayout: () => void;
+    canUndo: boolean;
+    canRedo: boolean;
+    onUndo: () => void;
+    onRedo: () => void;
 }
 
 type ToolType = 'none' | 'wall' | 'column' | 'entrance' | 'outlet' | 'eraser' | 'text';
@@ -200,6 +212,11 @@ export default function CanvasArea({
     onDrawingModeChange,
     drawing,
     onDrawingChange,
+    onAutoLayout,
+    canUndo,
+    canRedo,
+    onUndo,
+    onRedo,
 }: CanvasAreaProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const internalStageRef = useRef<any>(null);
@@ -231,7 +248,24 @@ export default function CanvasArea({
 
     // UI Toggles
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-    const [isTrayOpen, setIsTrayOpen] = useState(true);
+    const [isTrayOpen, setIsTrayOpen] = useState(false);
+    const [isUnderlayOpen, setIsUnderlayOpen] = useState(false);
+    const [isExportOpen, setIsExportOpen] = useState(false);
+    const exportRef = useRef<HTMLDivElement>(null);
+    // 書き出しメニューは、外側のタップか Esc で閉じる
+    useEffect(() => {
+        if (!isExportOpen) return;
+        const onDown = (e: PointerEvent) => {
+            if (!exportRef.current?.contains(e.target as Node)) setIsExportOpen(false);
+        };
+        const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setIsExportOpen(false); };
+        window.addEventListener('pointerdown', onDown);
+        window.addEventListener('keydown', onKey);
+        return () => {
+            window.removeEventListener('pointerdown', onDown);
+            window.removeEventListener('keydown', onKey);
+        };
+    }, [isExportOpen]);
 
     // Painting / Line Tool State
     const [activeTool, setActiveTool] = useState<ToolType>('none');
@@ -1014,7 +1048,7 @@ export default function CanvasArea({
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '寸法の読み取りに失敗しました');
         if (!data.found) {
-            alert('図面から寸法を読み取れませんでした。補足欄に「横幅は18m」のように書いて読み直すか、「縮尺合せ」で長さがわかっている2点をタップして合わせてください。');
+            alert('図面から寸法を読み取れませんでした。補足欄に「横幅は18m」のように書いて読み直すか、「縮尺合わせ」で長さがわかっている2点をタップして合わせてください。');
             return null;
         }
         const imgW = img.width, imgH = img.height;
@@ -1100,7 +1134,7 @@ export default function CanvasArea({
             if (done.length) alert(done.join('。\n') + '。');
         } catch (err: unknown) {
             alert(`図面の読み取り: ${err instanceof Error ? err.message : 'エラーが発生しました'}` +
-                (done.length ? `\n（${done.join('、')}）` : '') + '\n「縮尺合せ」で手動で合わせることもできます。');
+                (done.length ? `\n（${done.join('、')}）` : '') + '\n「縮尺合わせ」で手動で合わせることもできます。');
         } finally {
             setIsReadingDims(false);
         }
@@ -1119,6 +1153,7 @@ export default function CanvasArea({
                 setBgConfig({ x: 0, y: 0, scaleX: 1, scaleY: 1, rotation: 0, opacity: 0.5 });
                 setIsBgEditing(true);
                 setActiveTool('none');
+                setIsUnderlayOpen(false);
                 // 読み込んだらすぐ、AIで読み取るか聞く（言葉の補足もここで書ける）
                 setImportDialog(true);
             };
@@ -1768,6 +1803,11 @@ export default function CanvasArea({
     const selectedBooth = booths.find(b => b.id === selectedBoothId);
     const updateBooth = (id: string, patch: Partial<Booth>, coalesceKey?: string) =>
         onBoothsChange(booths.map(b => (b.id === id ? { ...b, ...patch } : b)), coalesceKey ? { coalesceKey } : undefined);
+    // 縮小しすぎてブースがつまみより小さいときは、隠れてしまうので出さない
+    const showResizeAnchors = !selectedBooth || (() => {
+        const { width, depth } = getBoothSizeMm(selectedBooth, dims);
+        return (Math.min(width, depth) / dims.gridUnitMm) * GRID_SIZE * stageScale >= 16;
+    })();
     const stageDraggable =
         !isBgEditing && !isCalibrating &&
         (isSpacePanning || (mode === 'booth' ? activeTool !== 'text' : activeTool === 'none'));
@@ -1782,1139 +1822,160 @@ export default function CanvasArea({
                     ? 'grab'
                     : 'default';
 
-    // パネルの共通クラス（モバイルはボトムシート / PCは右上カード）
-    const panelClass =
-        'absolute z-40 bg-white/97 backdrop-blur shadow-2xl border-gray-200 overflow-y-auto ' +
-        'inset-x-0 bottom-0 rounded-t-2xl border-t p-4 max-h-[46vh] ' +
-        'lg:inset-x-auto lg:bottom-auto lg:top-16 lg:right-3 lg:w-64 lg:rounded-xl lg:border lg:max-h-[calc(100%-8rem)]';
+    /** 未配置の出展者。タップで画面中央に置く（スマホのトレイと PC の右欄で共用） */
+    const unplacedList = (
+        <>
+            <p className="hint mb-2">選ぶと画面の中央に置きます。</p>
+            <ul className="divide-y divide-line border-y border-line">
+                {unplacedBooths.map(b => (
+                    <li key={b.id}>
+                        <button type="button" onClick={() => placeBoothFromTray(b.id)} title={b.name}
+                            className="flex min-h-10 w-full items-center gap-2 px-1 py-1.5 text-left text-[13px] hover:bg-wash active:bg-wash">
+                            <span className="h-3 w-3 shrink-0 rounded-[2px] border border-edge"
+                                style={{ background: resolveBoothColors(b, categoryColors).fill }} />
+                            {b.seatNumber && <span className="shrink-0 font-semibold tabular-nums">{b.seatNumber}</span>}
+                            <span className="min-w-0 flex-1 truncate">{b.name}</span>
+                            <Plus size={16} className="shrink-0 text-sub" />
+                        </button>
+                    </li>
+                ))}
+            </ul>
+        </>
+    );
+
+    /** 右の欄に出すもの。選択中のものを優先し、無ければ表示設定や下絵の欄を出す */
+    const panelKind: 'slot' | 'booth' | 'multi' | 'settings' | 'obstacle' | 'entrance' | 'underlay' | 'idle' =
+        mode === 'booth'
+            ? selectedBoothIds.size > 1 ? 'multi'
+                : selectedBooth ? (selectedBooth.isEmptySlot ? 'slot' : 'booth')
+                : isSettingsOpen ? 'settings' : 'idle'
+            : selectedObstacle && activeTool === 'none' && !isBgEditing ? 'obstacle'
+                : selectedEntrance && activeTool === 'none' && !isBgEditing ? 'entrance'
+                : 'underlay';
+    // スマホでは、開いたものだけを下からのシートで出す（PC では常に右に出す）
+    const isSheetOpen = panelKind === 'underlay' ? isUnderlayOpen : panelKind !== 'idle';
+    const emptySlotCount = placedBooths.filter(b => b.isEmptySlot).length;
+
+    const pickTool = (tool: ToolType) => {
+        setActiveTool(tool);
+        setIsUnderlayOpen(false);
+        setIsBgEditing(false);
+        setIsCalibrating(false);
+    };
+
+    const startExport = (kind: 'png' | 'svg') => {
+        setIsExportOpen(false);
+        clearSelection();
+        setPendingExport(kind);
+    };
 
     return (
-        <div ref={containerRef} className="bg-white flex flex-col h-full w-full relative overflow-hidden">
-
-            {/* ── 上部中央: モード切替 ─────────────────────────────────── */}
-            <div className="absolute top-2 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
-                <div className="bg-white shadow-lg rounded-full p-1 flex border border-gray-200 pointer-events-auto">
-                    <button
-                        onClick={() => onModeChange('booth')}
-                        className={`px-3 sm:px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium transition ${mode === 'booth' ? 'bg-blue-600 text-white shadow' : 'text-gray-500 hover:text-gray-800'}`}
-                    >
-                        ブース配置
-                    </button>
-                    <button
-                        onClick={() => onModeChange('venue')}
-                        className={`px-3 sm:px-4 py-1.5 rounded-full text-xs sm:text-sm font-medium transition ${mode === 'venue' ? 'bg-orange-600 text-white shadow' : 'text-gray-500 hover:text-gray-800'}`}
-                    >
-                        会場編集
-                    </button>
-                </div>
-            </div>
-
-            {/* ── 右上: ズーム操作（スマホ・PC共通） ────────────────────── */}
-            <div className="absolute top-2 right-2 z-30 flex flex-col gap-1">
-                <button onClick={() => zoomBy(1.25)} aria-label="拡大"
-                    className="w-10 h-10 rounded-lg bg-white/95 shadow border border-gray-200 text-gray-700 text-lg font-bold active:bg-gray-100">＋</button>
-                <button onClick={() => zoomBy(0.8)} aria-label="縮小"
-                    className="w-10 h-10 rounded-lg bg-white/95 shadow border border-gray-200 text-gray-700 text-lg font-bold active:bg-gray-100">−</button>
-                <button onClick={fitToView} title="全体を表示" aria-label="全体を表示"
-                    className="w-10 h-10 rounded-lg bg-white/95 shadow border border-gray-200 text-gray-700 flex items-center justify-center active:bg-gray-100">
-                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-5 h-5">
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15" />
-                    </svg>
-                </button>
-                <div className="w-10 text-center text-[10px] text-gray-500 bg-white/90 rounded py-0.5 border border-gray-200">
-                    {Math.round(stageScale * 100)}%
-                </div>
-            </div>
-
-            {/* ── 左上: ツールバー ─────────────────────────────────────── */}
-            <div className="absolute top-14 left-2 z-20 flex flex-col items-start gap-2 max-w-[calc(100%-4rem)]">
-                {mode === 'booth' && (
-                    <div className="bg-white/95 backdrop-blur shadow-lg rounded-xl border border-gray-200 p-1.5 flex gap-1.5 items-center">
-                        <button
-                            onClick={handleAddBooth}
-                            className="h-10 px-3 rounded-lg bg-blue-600 text-white text-xs font-bold active:bg-blue-700 flex items-center gap-1 whitespace-nowrap"
-                        >
-                            ＋ ブース
-                        </button>
-                        <button
-                            onClick={() => setActiveTool(t => (t === 'text' ? 'none' : 'text'))}
-                            title="テキストを追加"
-                            className={`w-10 h-10 rounded-lg font-bold transition ${activeTool === 'text' ? 'bg-purple-100 text-purple-700 ring-2 ring-purple-300' : 'text-gray-600 active:bg-gray-100'}`}
-                        >T</button>
-                        <button
-                            onClick={() => setIsSettingsOpen(o => !o)}
-                            title="表示設定"
-                            className={`w-10 h-10 rounded-lg flex items-center justify-center transition ${isSettingsOpen ? 'bg-blue-50 text-blue-600 ring-2 ring-blue-200' : 'text-gray-600 active:bg-gray-100'}`}
-                        >
-                            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.8} stroke="currentColor" className="w-5 h-5">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 1 1-3 0m3 0a1.5 1.5 0 1 0-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-9.75 0h9.75" />
-                            </svg>
-                        </button>
-                        {problemBoothIds.size > 0 && (
-                            <span className="h-10 px-2 rounded-lg bg-red-50 text-red-600 text-[11px] font-bold flex items-center whitespace-nowrap">
-                                ⚠ {problemBoothIds.size}
-                            </span>
-                        )}
-                    </div>
-                )}
-
-                {mode === 'booth' && isSettingsOpen && (
-                    <div className="bg-white/97 backdrop-blur shadow-xl rounded-xl p-3 border border-gray-200 flex flex-col gap-3 w-80 max-w-[calc(100vw-1.5rem)] max-h-[55vh] overflow-y-auto">
-                        <div className="flex items-center gap-2">
-                            <span className="text-xs text-gray-600 whitespace-nowrap">文字サイズ</span>
-                            <input type="range" min={8} max={40} step={1} value={Math.min(40, seatFontSize)}
-                                onChange={(e) => onSeatFontSizeChange(Number(e.target.value))}
-                                className="flex-1 min-w-0 h-1 bg-gray-200 rounded-lg appearance-none cursor-pointer" />
-                            <NumberField value={seatFontSize} min={4} max={200} step={1}
-                                onCommit={(n) => onSeatFontSizeChange(clampFontSize(n))}
-                                aria-label="ブースの文字サイズ"
-                                className="w-12 shrink-0 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
-                        </div>
-
-                        <div className="border-t border-gray-100 pt-2 space-y-1.5">
-                            <label className="flex items-center gap-2 text-xs text-gray-700">
-                                <input type="checkbox" checked={snapEnabled}
-                                    onChange={(e) => setSnapEnabled(e.target.checked)} className="w-4 h-4" />
-                                ドラッグ時に他のブースへ吸着
-                            </label>
-                            <label className="flex items-start gap-2 text-xs text-gray-700">
-                                <input type="checkbox" checked={avoidObstacles}
-                                    onChange={(e) => setAvoidObstacles(e.target.checked)} className="w-4 h-4 mt-0.5" />
-                                <span>
-                                    壁・柱との重なりを警告
-                                    <span className="block text-[10px] text-gray-400">
-                                        会場の外周を壁で囲っている場合はオフに
-                                    </span>
-                                </span>
-                            </label>
-                            <label className="flex items-start gap-2 text-xs text-gray-700">
-                                <input type="checkbox" checked={avoidEntrances}
-                                    onChange={(e) => setAvoidEntrances(e.target.checked)} className="w-4 h-4 mt-0.5" />
-                                <span>
-                                    入口をふさぐブースを警告
-                                    <span className="block text-[10px] text-gray-400">
-                                        入口の上にブースを置くと赤くなります
-                                    </span>
-                                </span>
-                            </label>
-                        </div>
-
-                        <div className="border-t border-gray-100 pt-2 space-y-2">
-                            <p className="text-[11px] font-semibold text-gray-500">
-                                図面の種類: {drawingMode === 'customer' ? '案内図（来場者向け）' : 'スタッフ用（設営）'}
-                                <span className="font-normal text-gray-400">（左下で切替）</span>
-                            </p>
-                            {drawingMode === 'customer' ? (
-                                <div className="space-y-1.5">
-                                    <div className="flex items-center gap-2">
-                                        <span className="text-xs text-gray-600 whitespace-nowrap">椅子スペース</span>
-                                        <NumberField value={drawing.chairDepthMm} min={0} max={3000} step={50}
-                                            onCommit={(n) => onDrawingChange({ ...drawing, chairDepthMm: Math.max(0, Math.min(3000, Math.round(n))) })}
-                                            aria-label="椅子スペースの奥行"
-                                            className="w-16 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
-                                        <span className="text-[10px] text-gray-400">mm</span>
-                                        <select value={drawing.chairSide}
-                                            onChange={(e) => onDrawingChange({ ...drawing, chairSide: e.target.value as DrawingSettings['chairSide'] })}
-                                            className="border border-gray-200 rounded px-1 py-1 text-[11px] text-gray-900 bg-white">
-                                            <option value="front">通路側（おすすめ）</option>
-                                            <option value="back">奥側（椅子の位置）</option>
-                                            <option value="both">両側</option>
-                                        </select>
-                                    </div>
-                                    <p className="text-[10px] text-gray-400">
-                                        位置は実際のテーブルのまま、大きめの長方形で描きます。長方形どうしは重ならないよう自動で調整します（ロの字の島は「通路側」がきれいにそろいます）。
-                                    </p>
-                                    <label className="flex items-center gap-2 text-xs text-gray-700">
-                                        <input type="checkbox" className="w-4 h-4" checked={drawing.guideNumberOnly}
-                                            onChange={(e) => onDrawingChange({ ...drawing, guideNumberOnly: e.target.checked })} />
-                                        ブースには番号だけを書く（名前は一覧表へ）
-                                    </label>
-                                </div>
-                            ) : (
-                                <p className="text-[10px] text-gray-400">
-                                    テーブルは実寸。椅子（□）、⚡電源、オプション、メモを描きます。コンセントは「会場編集」で置けます。
-                                </p>
-                            )}
-                            <label className="flex items-center gap-2 text-xs text-gray-700">
-                                <input type="checkbox" className="w-4 h-4" checked={listCfg.visible}
-                                    onChange={(e) => updateList({ visible: e.target.checked })} />
-                                {drawingMode === 'customer' ? 'ブース一覧表を図面に置く' : '設営一覧表を図面に置く'}
-                            </label>
-                            {listCfg.visible && (
-                                <div className="space-y-1.5 pl-1">
-                                    <label className="flex items-center gap-2 text-xs text-gray-600">
-                                        見出し
-                                        <input type="text" value={listCfg.title}
-                                            onChange={(e) => updateList({ title: e.target.value }, { coalesceKey: `${listKey}-title` })}
-                                            className="flex-1 min-w-0 border border-gray-200 rounded px-2 py-1 text-xs text-gray-900 bg-white" />
-                                    </label>
-                                    <div className="flex items-center gap-2 text-xs text-gray-600">
-                                        文字
-                                        <NumberField value={listCfg.fontSize} min={6} max={120} step={1}
-                                            onCommit={(n) => updateList({ fontSize: clampFontSize(n) })}
-                                            className="w-12 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
-                                        列数
-                                        <NumberField value={listCfg.columns} min={1} max={8} step={1}
-                                            onCommit={(n) => updateList({ columns: Math.max(1, Math.min(8, Math.round(n))) })}
-                                            className="w-10 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
-                                        倍率
-                                        <NumberField value={Math.round(listCfg.scale * 100)} min={20} max={500} step={5}
-                                            onCommit={(n) => updateList({ scale: clampLegendScale(n / 100) })}
-                                            className="w-12 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
-                                        %
-                                    </div>
-                                    <p className="text-[10px] text-gray-400">図面上でドラッグして移動できます。</p>
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="border-t border-gray-100 pt-2 space-y-1.5">
-                            <label className="flex items-center gap-2 text-xs text-gray-700">
-                                <input type="checkbox" className="w-4 h-4" checked={drawing.uniformStroke}
-                                    onChange={(e) => onDrawingChange({ ...drawing, uniformStroke: e.target.checked })} />
-                                線の色を1色にそろえる（カテゴリは塗りつぶし色で分ける）
-                            </label>
-                            {drawing.uniformStroke && (
-                                <ColorField label="線の色" value={drawing.strokeColor}
-                                    onChange={(hex) => onDrawingChange({ ...drawing, strokeColor: hex }, { coalesceKey: 'uniform-stroke' })} />
-                            )}
-                        </div>
-
-                        <div className="border-t border-gray-100 pt-2">
-                            <ColorField
-                                label="背景色（図面の地色。出力にも反映）"
-                                value={backgroundColor}
-                                onChange={onBackgroundColorChange}
-                                onReset={backgroundColor.toLowerCase() !== DEFAULT_BACKGROUND_COLOR
-                                    ? () => onBackgroundColorChange(DEFAULT_BACKGROUND_COLOR)
-                                    : undefined}
-                            />
-                        </div>
-
-                        <div className="border-t border-gray-100 pt-2">
-                            <p className="text-[11px] font-semibold text-gray-500 mb-1">カテゴリカラー</p>
-                            <p className="text-[10px] text-gray-400 mb-2">
-                                枠線・背景（塗り）・文字を別々に指定できます。個別に色を変えたブースはそちらが優先されます。
-                            </p>
-                            {CATEGORY_PRESETS.map(({ key }) => {
-                                const c = resolveCategoryColors(key, categoryColors);
-                                const setColor = (patch: Partial<{ stroke: string; fill: string; text: string }>) =>
-                                    onCategoryColorsChange({ ...categoryColors, [key]: { ...c, ...patch } });
-                                return (
-                                    <div key={key} className="mb-2">
-                                        <div className="flex items-center gap-2">
-                                            <span className="text-[11px] text-gray-600 truncate">{key}</span>
-                                            {categoryColors[key] && (
-                                                <button className="text-[10px] text-gray-400 hover:text-red-500 ml-auto"
-                                                    title="既定の色に戻す"
-                                                    onClick={() => {
-                                                        const next = { ...categoryColors };
-                                                        delete next[key];
-                                                        onCategoryColorsChange(next);
-                                                    }}>↩</button>
-                                            )}
-                                        </div>
-                                        <div className="grid grid-cols-3 gap-1.5 mt-0.5">
-                                            <ColorField className="min-w-0" label="枠線" value={c.stroke}
-                                                onChange={(hex) => setColor({ stroke: hex })} />
-                                            <ColorField className="min-w-0" label="背景" value={c.fill}
-                                                onChange={(hex) => setColor({ fill: hex })} />
-                                            <ColorField className="min-w-0" label="文字" value={c.text ?? c.stroke}
-                                                onChange={(hex) => setColor({ text: hex })} />
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-
-                        <div className="border-t border-gray-100 pt-2 space-y-2">
-                            <label className="flex items-center gap-2 text-xs text-gray-700">
-                                <input type="checkbox" checked={legend.visible} className="w-4 h-4"
-                                    onChange={(e) => toggleLegend(e.target.checked)} />
-                                凡例を図面に置く
-                            </label>
-                            {legend.visible && (
-                                <div className="space-y-1.5 pl-1">
-                                    <div className="flex items-center gap-2">
-                                        <span className="text-[11px] text-gray-600 w-10 shrink-0">見出し</span>
-                                        <input type="text" value={legend.title} placeholder="（なし）"
-                                            onChange={(e) => onLegendChange({ ...legend, title: e.target.value }, { coalesceKey: 'legend-title' })}
-                                            className="flex-1 min-w-0 border border-gray-200 rounded px-2 py-1 text-[11px] text-gray-900 bg-white" />
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                        <span className="text-[11px] text-gray-600 w-10 shrink-0">文字</span>
-                                        <input type="range" min={8} max={48} step={1} value={Math.min(48, legend.fontSize)}
-                                            onChange={(e) => onLegendChange({ ...legend, fontSize: Number(e.target.value) }, { coalesceKey: 'legend-font' })}
-                                            className="flex-1 min-w-0 h-1 bg-gray-200 rounded-lg appearance-none cursor-pointer" />
-                                        <NumberField value={legend.fontSize} min={4} max={200} step={1}
-                                            onCommit={(n) => onLegendChange({ ...legend, fontSize: clampFontSize(n) }, { coalesceKey: 'legend-font' })}
-                                            aria-label="凡例の文字サイズ"
-                                            className="w-12 shrink-0 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                        <span className="text-[11px] text-gray-600 w-10 shrink-0">倍率</span>
-                                        <input type="range" min={20} max={300} step={5} value={Math.min(300, Math.round(legend.scale * 100))}
-                                            onChange={(e) => onLegendChange({ ...legend, scale: Number(e.target.value) / 100 }, { coalesceKey: 'legend-scale' })}
-                                            className="flex-1 min-w-0 h-1 bg-gray-200 rounded-lg appearance-none cursor-pointer" />
-                                        <NumberField value={Math.round(legend.scale * 100)} min={20} max={500} step={5}
-                                            onCommit={(n) => onLegendChange({ ...legend, scale: clampLegendScale(n / 100) }, { coalesceKey: 'legend-scale' })}
-                                            aria-label="凡例の倍率(%)"
-                                            className="w-12 shrink-0 border border-gray-200 rounded px-1 py-1 text-[11px] text-right text-gray-900 bg-white" />
-                                    </div>
-                                    <label className="flex items-center gap-2 text-[11px] text-gray-600">
-                                        <input type="checkbox" checked={legend.showOther}
-                                            onChange={(e) => onLegendChange({ ...legend, showOther: e.target.checked })} />
-                                        「その他」も載せる
-                                    </label>
-                                    <p className="text-[10px] text-gray-400">
-                                        図面上でドラッグして移動できます。枠の大きさは文字サイズと倍率で決まります。
-                                        載るのは配置済みブースのカテゴリだけです。
-                                    </p>
-                                    {legendItems.length === 0 && (
-                                        <p className="text-[10px] text-amber-600">
-                                            載せるカテゴリが無いため、凡例は表示されていません。
-                                        </p>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-
-                        <div className="border-t border-gray-100 pt-2 text-[10px] text-gray-500 leading-relaxed">
-                            <p className="font-semibold text-gray-600 mb-1">操作</p>
-                            スマホ: 1本指ドラッグで移動 / 2本指でズーム<br />
-                            PC: スペース+ドラッグ or 中ボタンで移動<br />
-                            PC: 空白を左ドラッグで範囲選択 / Shift+クリックで追加選択<br />
-                            矢印キー: 移動（Shiftで5マス） / R: 回転<br />
-                            Ctrl+A: 全選択 / Esc: 解除 / Delete: 削除
-                        </div>
-                    </div>
-                )}
-
-                {mode === 'venue' && (
-                    <div className="bg-white/97 backdrop-blur shadow-xl rounded-xl p-1.5 flex flex-col gap-2 border border-orange-100 items-start max-w-full">
-                        <div className="flex gap-1 overflow-x-auto w-full">
-                            {([
-                                { tool: 'none'   as ToolType, label: '移動',     ring: 'bg-gray-200 ring-gray-300' },
-                                { tool: 'wall'   as ToolType, label: '壁ペン',   ring: 'bg-orange-100 ring-orange-300' },
-                                { tool: 'column' as ToolType, label: '柱ペン',   ring: 'bg-orange-100 ring-orange-300' },
-                                { tool: 'entrance' as ToolType, label: '入口',   ring: 'bg-teal-100 ring-teal-300' },
-                                { tool: 'outlet' as ToolType, label: '⚡コンセント', ring: 'bg-yellow-100 ring-yellow-300' },
-                                { tool: 'eraser' as ToolType, label: '消しゴム', ring: 'bg-red-100 ring-red-300' },
-                                { tool: 'text'   as ToolType, label: 'テキスト', ring: 'bg-purple-100 ring-purple-300' },
-                            ]).map(({ tool, label, ring }) => (
-                                <button key={tool}
-                                    onClick={() => { setActiveTool(tool); if (tool !== 'none') setIsBgEditing(false); }}
-                                    className={`shrink-0 px-2 py-2 rounded-lg min-w-[3.5rem] text-[10px] font-medium transition ${activeTool === tool && !isBgEditing ? `${ring} ring-2` : 'text-gray-700 active:bg-gray-100'}`}
-                                >{label}</button>
-                            ))}
-                        </div>
-
-                        {activeTool === 'text' && (
-                            <div className="w-full border-t border-gray-100 pt-2 flex flex-wrap items-center gap-2 px-1">
-                                <input type="color" value={textSettings.color}
-                                    onChange={(e) => setTextSettings(s => ({ ...s, color: e.target.value }))}
-                                    className="w-8 h-8 rounded border border-gray-200 cursor-pointer p-0.5" title="文字色" />
-                                <input type="number" min={8} max={200} step={2} value={textSettings.fontSize}
-                                    onChange={(e) => setTextSettings(s => ({ ...s, fontSize: Number(e.target.value) }))}
-                                    className="w-14 border rounded px-1 py-1 text-xs text-gray-800" title="サイズ" />
-                                <button
-                                    onClick={() => setTextSettings(s => ({ ...s, fontStyle: s.fontStyle.includes('bold') ? s.fontStyle.replace('bold', '').trim() : (s.fontStyle + ' bold').trim() }))}
-                                    className={`w-8 h-8 rounded border font-bold text-xs ${textSettings.fontStyle.includes('bold') ? 'bg-purple-100 border-purple-400 text-purple-700' : 'border-gray-300 text-gray-600'}`}>B</button>
-                                <span className="text-[10px] text-gray-400">クリックで追加</span>
-                            </div>
-                        )}
-
-                        {(activeTool === 'wall' || activeTool === 'column') && (
-                            <div className="w-full border-t border-gray-100 pt-2 flex flex-col gap-2 px-1">
-                                <div className="flex items-center gap-2">
-                                    <input type="color" value={obstacleColor} onChange={(e) => setObstacleColor(e.target.value)}
-                                        className="w-8 h-8 rounded border border-gray-200 cursor-pointer p-0.5" title="線色" />
-                                    <label className="text-[10px] text-gray-500">太さ</label>
-                                    <input type="number" min={1} max={20} step={1} value={obstacleStrokeWidth}
-                                        onChange={(e) => setObstacleStrokeWidth(Number(e.target.value))}
-                                        className="w-12 border rounded px-1 py-1 text-xs text-gray-800" />
-                                </div>
-                                <div className="flex items-center gap-1">
-                                    <label className="text-[10px] text-gray-500">W</label>
-                                    <NumberField min={MIN_OBSTACLE_MM} step={10} value={obstacleDimW}
-                                        onCommit={(n) => setObstacleDimW(Math.max(MIN_OBSTACLE_MM, Math.round(n)))}
-                                        className="w-16 border rounded px-1 py-1 text-xs text-gray-800" />
-                                    <label className="text-[10px] text-gray-500">H</label>
-                                    <NumberField min={MIN_OBSTACLE_MM} step={10} value={obstacleDimH}
-                                        onCommit={(n) => setObstacleDimH(Math.max(MIN_OBSTACLE_MM, Math.round(n)))}
-                                        className="w-16 border rounded px-1 py-1 text-xs text-gray-800" />
-                                    <span className="text-[10px] text-gray-400">mm</span>
-                                </div>
-                                <button
-                                    className="text-[11px] bg-orange-50 active:bg-orange-100 text-orange-700 rounded py-1.5 px-2 font-medium"
-                                    onClick={() => {
-                                        const center = getViewCenterGrid();
-                                        onObstaclesChange([...obstacles, {
-                                            id: `obs-${Date.now()}`,
-                                            x: center.x, y: center.y,
-                                            // 指定した mm をそのまま使う（マス目の倍数に丸めない）
-                                            width:  Math.max(MIN_OBSTACLE_MM, obstacleDimW) / dims.gridUnitMm,
-                                            height: Math.max(MIN_OBSTACLE_MM, obstacleDimH) / dims.gridUnitMm,
-                                            rotation: 0,
-                                            type: activeTool === 'wall' ? 'wall' : 'column',
-                                            color: obstacleColor,
-                                            strokeWidth: obstacleStrokeWidth,
-                                        }]);
-                                    }}
-                                >画面中央に配置 ({obstacleDimW}×{obstacleDimH}mm)</button>
-                            </div>
-                        )}
-
-                        {activeTool === 'entrance' && (
-                            <div className="w-full border-t border-gray-100 pt-2 flex flex-col gap-2 px-1">
-                                <div className="flex items-center gap-2">
-                                    <input type="color" value={entranceColor} onChange={(e) => setEntranceColor(e.target.value)}
-                                        className="w-8 h-8 rounded border border-gray-200 cursor-pointer p-0.5" title="入口の色" />
-                                    <input type="text" value={entranceLabel} onChange={(e) => setEntranceLabel(e.target.value)}
-                                        placeholder="入口"
-                                        className="flex-1 min-w-0 border rounded px-2 py-1 text-xs text-gray-800" title="図面に書く文字" />
-                                </div>
-                                <div className="flex items-center gap-1">
-                                    <label className="text-[10px] text-gray-500">W</label>
-                                    <NumberField min={MIN_ENTRANCE_MM} step={10} value={entranceDimW}
-                                        onCommit={(n) => setEntranceDimW(Math.max(MIN_ENTRANCE_MM, Math.round(n)))}
-                                        className="w-16 border rounded px-1 py-1 text-xs text-gray-800" />
-                                    <label className="text-[10px] text-gray-500">H</label>
-                                    <NumberField min={MIN_ENTRANCE_MM} step={10} value={entranceDimH}
-                                        onCommit={(n) => setEntranceDimH(Math.max(MIN_ENTRANCE_MM, Math.round(n)))}
-                                        className="w-16 border rounded px-1 py-1 text-xs text-gray-800" />
-                                    <span className="text-[10px] text-gray-400">mm</span>
-                                </div>
-                                <button
-                                    className="text-[11px] bg-teal-50 active:bg-teal-100 text-teal-700 rounded py-1.5 px-2 font-medium"
-                                    onClick={addEntranceAtViewCenter}
-                                >画面中央に配置 ({entranceDimW}×{entranceDimH}mm)</button>
-                                <p className="text-[10px] text-gray-400">
-                                    ドラッグした範囲が入口になります。置いたあとは設定パネルで名前や向きを変えられます。
-                                </p>
-                            </div>
-                        )}
-
-                        {/* 下絵操作 */}
-                        <div className="w-full border-t border-gray-100 pt-2 flex gap-1 overflow-x-auto">
-                            <label className="shrink-0 px-2 py-2 active:bg-gray-100 rounded-lg cursor-pointer min-w-[3.5rem] text-[10px] font-medium text-gray-700 text-center">
-                                <input type="file" accept="image/*" className="hidden" onChange={handleBgUpload} />
-                                下絵読込
-                            </label>
-                            {bgImage && (
-                                <>
-                                    <button onClick={() => setIsBgVisible(v => !v)}
-                                        className={`shrink-0 px-2 py-2 rounded-lg min-w-[3.5rem] text-[10px] font-medium ${!isBgVisible ? 'bg-gray-200 ring-2 ring-gray-400' : 'text-gray-700 active:bg-gray-100'}`}>
-                                        {isBgVisible ? '非表示' : '表示'}
-                                    </button>
-                                    <button onClick={() => { setIsBgEditing(v => !v); if (!isBgEditing) setActiveTool('none'); }}
-                                        className={`shrink-0 px-2 py-2 rounded-lg min-w-[3.5rem] text-[10px] font-medium ${isBgEditing ? 'bg-blue-100 ring-2 ring-blue-300 text-blue-700' : 'text-gray-700 active:bg-gray-100'}`}>
-                                        調整
-                                    </button>
-                                    <button onClick={() => {
-                                        setIsCalibrating(v => !v);
-                                        if (!isCalibrating) { setActiveTool('none'); setIsBgEditing(false); setCalibrationPoints([]); }
-                                    }}
-                                        className={`shrink-0 px-2 py-2 rounded-lg min-w-[3.5rem] text-[10px] font-medium ${isCalibrating ? 'bg-green-100 ring-2 ring-green-300 text-green-700' : 'text-gray-700 active:bg-gray-100'}`}>
-                                        縮尺合せ
-                                    </button>
-                                    <button disabled={isReadingDims}
-                                        onClick={() => setImportDialog(true)}
-                                        className="shrink-0 px-2 py-2 rounded-lg min-w-[3.5rem] text-[10px] font-medium text-blue-700 active:bg-blue-50 disabled:opacity-50"
-                                        title="図面の寸法・柱・壁をAIが読み取ります。言葉で補足もできます">
-                                        {isReadingDims ? '読取中…' : 'AIで読取'}
-                                    </button>
-                                    <button onClick={() => {
-                                        if (window.confirm('下絵を削除しますか？')) { setBgImage(null); setIsBgEditing(false); }
-                                    }}
-                                        className="shrink-0 px-2 py-2 rounded-lg min-w-[3.5rem] text-[10px] font-medium text-gray-500 active:bg-red-50">
-                                        削除
-                                    </button>
-                                    <div className="shrink-0 flex flex-col justify-center w-16 px-1">
-                                        <label className="text-[10px] text-gray-500 text-center">透明度</label>
-                                        <input type="range" min="0.1" max="1" step="0.1" value={bgConfig.opacity}
-                                            onChange={(e) => setBgConfig({ ...bgConfig, opacity: parseFloat(e.target.value) })}
-                                            className="w-full h-1 bg-gray-200 rounded-lg appearance-none cursor-pointer" />
-                                    </div>
-                                </>
-                            )}
-                        </div>
-                    </div>
-                )}
-            </div>
-
-            {/* ── 選択中ブースのパネル ──────────────────────────────────── */}
-            {/* ── 空席パネル: ここに誰を置くか選ぶ ───────────────────────── */}
-            {selectedBooth?.isEmptySlot && selectedBoothIds.size <= 1 && mode === 'booth' && (() => {
-                const type = seatTypeKey(selectedBooth);
-                const waiting = booths.filter(b => !b.isEmptySlot && b.isPlaced === false);
-                const same  = waiting.filter(b => seatTypeKey(b) === type);
-                const other = waiting.filter(b => seatTypeKey(b) !== type);
-                const assign = (exId: string) => {
-                    onBoothsChange(assignToSlot(booths, selectedBooth.id, exId));
-                };
-                const btn = (b: Booth, dim: boolean) => (
-                    <button key={b.id} onClick={() => assign(b.id)}
-                        className={`shrink-0 px-2.5 py-2 rounded-lg border text-xs text-left max-w-full truncate ${dim ? 'border-gray-200 bg-white text-gray-500' : 'border-sky-300 bg-sky-50 text-gray-900 active:bg-sky-100'}`}>
-                        {b.preferences.power ? '⚡' : ''}{b.preferences.wall ? '🧱' : ''}{b.name}
-                        <span className="text-[10px] text-gray-400 ml-1">{b.category}{dim ? `・${seatTypeKey(b)}` : ''}</span>
-                    </button>
-                );
-                return (
-                    <div className={panelClass}>
-                        <div className="flex justify-between items-center mb-2 border-b pb-2">
-                            <h3 className="font-bold text-gray-900 truncate">空席 {selectedBooth.seatNumber}</h3>
-                            <button onClick={() => { setSelectedBoothId(null); setSelectedBoothIds(new Set()); }}
-                                className="w-8 h-8 shrink-0 text-gray-400 active:text-gray-700">✕</button>
-                        </div>
-                        <p className="text-xs text-gray-600 mb-2">
-                            席タイプ: <b>{type}</b>{selectedBooth.slotZone === 'wall' ? '（壁沿い）' : '（島）'}<br />
-                            ここに置く出展者をタップしてください。
-                        </p>
-                        {waiting.length === 0 ? (
-                            <p className="text-xs text-gray-400">未配置の出展者がいません。シートを読み込むと選べます。</p>
-                        ) : (
-                            <div className="flex flex-col gap-1.5 max-h-[30vh] lg:max-h-[45vh] overflow-y-auto">
-                                {same.map(b => btn(b, false))}
-                                {other.length > 0 && <p className="text-[10px] text-gray-400 mt-1">別の席タイプ</p>}
-                                {other.map(b => btn(b, true))}
-                            </div>
-                        )}
-                        <div className="grid grid-cols-2 gap-2 mt-3">
-                            <button onClick={rotateSelectedBooths}
-                                className="py-2.5 bg-blue-50 active:bg-blue-100 text-blue-700 rounded-lg text-sm font-medium">⟳ 90度回転</button>
-                            <button onClick={deleteSelectedBooths}
-                                className="py-2.5 bg-red-50 active:bg-red-100 text-red-700 rounded-lg text-sm font-medium">🗑 この席を削除</button>
-                        </div>
-                        <div className="mt-2">
-                            <label className="text-xs text-gray-700 block mb-1">席番号</label>
-                            <input type="text" value={selectedBooth.seatNumber || ''}
-                                onChange={(e) => updateBooth(selectedBooth.id, { seatNumber: e.target.value || undefined }, `booth-seat-${selectedBooth.id}`)}
-                                className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                        </div>
-                    </div>
-                );
-            })()}
-
-            {selectedBooth && !selectedBooth.isEmptySlot && selectedBoothIds.size <= 1 && mode === 'booth' && (
-                <div className={panelClass}>
-                    <div className="flex justify-between items-center mb-2 border-b pb-2">
-                        <h3 className="font-bold text-gray-900 truncate">{selectedBooth.name}</h3>
-                        <button onClick={() => { setSelectedBoothId(null); setSelectedBoothIds(new Set()); }}
-                            className="w-8 h-8 shrink-0 text-gray-400 active:text-gray-700">✕</button>
-                    </div>
-
-                    <div className="space-y-3">
-                        <div>
-                            <label className="text-xs text-gray-700 block mb-1">出展者名</label>
-                            <input type="text" value={selectedBooth.name}
-                                onChange={(e) => onBoothsChange(
-                                    booths.map(b => b.id === selectedBooth.id ? { ...b, name: e.target.value } : b),
-                                    { coalesceKey: `booth-name-${selectedBooth.id}` })}
-                                className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                        </div>
-
-                        <div>
-                            <label className="text-xs text-gray-700 block mb-1">座席番号</label>
-                            <input type="text" value={selectedBooth.seatNumber || ''}
-                                onChange={(e) => onBoothsChange(
-                                    booths.map(b => b.id === selectedBooth.id ? { ...b, seatNumber: e.target.value || undefined } : b),
-                                    { coalesceKey: `booth-seat-${selectedBooth.id}` })}
-                                placeholder="例: A-01"
-                                className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                        </div>
-
-                        <div>
-                            <label className="text-xs text-gray-700 block mb-1">カテゴリ</label>
-                            <select value={selectedBooth.category}
-                                onChange={(e) => updateBooth(selectedBooth.id, { category: e.target.value as VendorCategory })}
-                                className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white">
-                                {VALID_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-                            </select>
-                        </div>
-
-                        <div className="border border-amber-200 bg-amber-50/50 rounded-lg p-2 space-y-2">
-                            <p className="text-[11px] font-semibold text-amber-800">設営情報（スタッフ用図面・AI配置で使用）</p>
-                            <div className="flex flex-wrap gap-x-4 gap-y-1">
-                                <label className="flex items-center gap-1.5 text-xs text-gray-800">
-                                    <input type="checkbox" className="w-4 h-4" checked={!!selectedBooth.preferences.power}
-                                        onChange={(e) => updateBooth(selectedBooth.id, { preferences: { ...selectedBooth.preferences, power: e.target.checked } })} />
-                                    ⚡ 電源が必要
-                                </label>
-                                <label className="flex items-center gap-1.5 text-xs text-gray-800">
-                                    <input type="checkbox" className="w-4 h-4" checked={selectedBooth.preferences.wall}
-                                        onChange={(e) => updateBooth(selectedBooth.id, { preferences: { ...selectedBooth.preferences, wall: e.target.checked } })} />
-                                    壁側希望
-                                </label>
-                                <label className="flex items-center gap-1.5 text-xs text-gray-800">
-                                    <input type="checkbox" className="w-4 h-4" checked={!!selectedBooth.preferences.nearEntrance}
-                                        onChange={(e) => updateBooth(selectedBooth.id, { preferences: { ...selectedBooth.preferences, nearEntrance: e.target.checked } })} />
-                                    入口の近く
-                                </label>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <label className="text-xs text-gray-700 shrink-0">椅子</label>
-                                <NumberField value={selectedBooth.chairs ?? 0} min={0} max={20} step={1}
-                                    onCommit={(n) => updateBooth(selectedBooth.id, { chairs: Math.max(0, Math.min(20, Math.round(n))) })}
-                                    aria-label="椅子の数"
-                                    className="w-16 border rounded px-2 py-1.5 text-sm text-right text-gray-900 bg-white" />
-                                <span className="text-[10px] text-gray-500">脚</span>
-                            </div>
-                            <div>
-                                <label className="text-xs text-gray-700 block mb-1">オプション（読点区切り）</label>
-                                <input type="text" value={(selectedBooth.options ?? []).join('、')}
-                                    onChange={(e) => updateBooth(selectedBooth.id, {
-                                        options: e.target.value.split(/[、,，]/).map(x => x.trim()).filter(Boolean),
-                                    }, `booth-options-${selectedBooth.id}`)}
-                                    placeholder="例: 延長コード、パーテーション"
-                                    className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                            </div>
-                            <div>
-                                <label className="text-xs text-gray-700 block mb-1">スタッフメモ</label>
-                                <input type="text" value={selectedBooth.note ?? ''}
-                                    onChange={(e) => updateBooth(selectedBooth.id, { note: e.target.value || undefined }, `booth-note-${selectedBooth.id}`)}
-                                    className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                            </div>
-                        </div>
-
-                        <div>
-                            <label className="text-xs text-gray-700 block mb-1">出展者を入れ替え</label>
-                            <select
-                                value={selectedBooth.id}
-                                onChange={(e) => {
-                                    const targetId = e.target.value;
-                                    if (targetId === selectedBooth.id) return;
-                                    const target = booths.find(b => b.id === targetId);
-                                    if (!target) return;
-                                    const pick = (b: Booth) => ({
-                                        name: b.name, category: b.category, seatNumber: b.seatNumber,
-                                        preferences: b.preferences, color: b.color,
-                                        chairs: b.chairs, options: b.options, note: b.note,
-                                        strokeColor: b.strokeColor, fillColor: b.fillColor, textColor: b.textColor,
-                                    });
-                                    // 2つの座席の中身だけを入れ替える（位置はそのまま）
-                                    onBoothsChange(booths.map(b => {
-                                        if (b.id === selectedBooth.id) return { ...b, ...pick(target) };
-                                        if (b.id === targetId)          return { ...b, ...pick(selectedBooth) };
-                                        return b;
-                                    }));
-                                }}
-                                className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white"
-                            >
-                                {booths.map(b => (
-                                    <option key={b.id} value={b.id}>
-                                        {b.seatNumber ? `#${b.seatNumber} ` : ''}{b.name}{b.isPlaced === false ? ' (未配置)' : ''}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2">
-                            <div>
-                                <label className="text-xs text-gray-700 block mb-1">幅 (mm)</label>
-                                <input type="number" step={10}
-                                    value={getBoothSizeMm(selectedBooth, dims).width}
-                                    onChange={(e) => updateBoothSize(selectedBooth.id, Number(e.target.value), getBoothSizeMm(selectedBooth, dims).depth)}
-                                    className={`w-full border rounded px-2 py-2 text-sm text-gray-900 ${selectedBooth.sizeMm ? 'bg-white border-blue-300' : 'bg-gray-50'}`} />
-                            </div>
-                            <div>
-                                <label className="text-xs text-gray-700 block mb-1">奥行 (mm)</label>
-                                <input type="number" step={10}
-                                    value={getBoothSizeMm(selectedBooth, dims).depth}
-                                    onChange={(e) => updateBoothSize(selectedBooth.id, getBoothSizeMm(selectedBooth, dims).width, Number(e.target.value))}
-                                    className={`w-full border rounded px-2 py-2 text-sm text-gray-900 ${selectedBooth.sizeMm ? 'bg-white border-blue-300' : 'bg-gray-50'}`} />
-                            </div>
-                        </div>
-
-                        <div className="space-y-1.5">
-                            <p className="text-[11px] font-semibold text-gray-500">このブースの色</p>
-                            {([
-                                { label: '枠線', target: 'stroke' as const, field: 'strokeColor' as const },
-                                { label: '背景', target: 'fill'   as const, field: 'fillColor'   as const },
-                                { label: '文字', target: 'text'   as const, field: 'textColor'   as const },
-                            ]).map(({ label, target, field }) => {
-                                const c = resolveBoothColors(selectedBooth, categoryColors);
-                                const value = target === 'stroke' ? c.stroke : target === 'fill' ? c.fill : c.text;
-                                return (
-                                    <ColorField key={target} label={label} value={value}
-                                        onChange={(hex) => updateSelectedBoothsColor(hex, target)}
-                                        onReset={selectedBooth[field] ? () => resetBoothColor(selectedBooth.id, target) : undefined} />
-                                );
-                            })}
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                            <label className="text-xs text-gray-700 shrink-0">文字サイズ</label>
-                            <NumberField value={selectedBooth.fontSize ?? seatFontSize} min={4} max={200} step={1}
-                                onCommit={(n) => updateSelectedBoothsFontSize(clampFontSize(n))}
-                                aria-label="このブースの文字サイズ"
-                                className={`w-16 border rounded px-2 py-1.5 text-sm text-right text-gray-900 ${selectedBooth.fontSize ? 'bg-white border-blue-300' : 'bg-gray-50'}`} />
-                            <span className="text-[10px] text-gray-400">px</span>
-                            {selectedBooth.fontSize !== undefined && (
-                                <button onClick={() => resetBoothFontSize(selectedBooth.id)} title="全体の文字サイズに戻す"
-                                    className="text-[10px] text-gray-400 active:text-gray-700 ml-auto whitespace-nowrap">全体に戻す ↩</button>
-                            )}
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2">
-                            <button onClick={rotateSelectedBooths}
-                                className="py-2.5 bg-blue-50 active:bg-blue-100 text-blue-700 rounded-lg text-sm font-medium">
-                                ⟳ 90度回転
-                            </button>
-                            <button onClick={unplaceSelectedBooths}
-                                className="py-2.5 bg-amber-50 active:bg-amber-100 text-amber-700 rounded-lg text-sm font-medium">
-                                ⇩ 未配置に戻す
-                            </button>
-                            <button onClick={() => onBoothsChange(vacateSlot(booths, selectedBooth.id))}
-                                title="席はそのまま残し、出展者だけを未配置に戻します"
-                                className="py-2.5 bg-slate-50 active:bg-slate-100 text-slate-700 rounded-lg text-xs font-medium">
-                                ◻ 空席にする
-                            </button>
-                            {selectedBooth.sizeMm && (
-                                <button
-                                    onClick={() => onBoothsChange(booths.map(b =>
-                                        b.id === selectedBooth.id ? { ...b, sizeMm: undefined } : b))}
-                                    className="py-2.5 bg-gray-50 active:bg-gray-100 text-gray-600 rounded-lg text-xs font-medium">
-                                    基本サイズに戻す
-                                </button>
-                            )}
-                            <button onClick={deleteSelectedBooths}
-                                className="py-2.5 bg-red-50 active:bg-red-100 text-red-700 rounded-lg text-sm font-medium">
-                                🗑 削除
-                            </button>
-                        </div>
-
-                        <p className="text-[11px] text-gray-500">
-                            基本サイズ: 1.0卓 = {dims.baseTableWidthMm}×{dims.baseTableDepthMm}mm / 1マス {dims.gridUnitMm}mm
-                        </p>
-                    </div>
-                </div>
-            )}
-
-            {/* ── 複数選択パネル ────────────────────────────────────────── */}
-            {selectedBoothIds.size > 1 && mode === 'booth' && (
-                <div className={panelClass}>
-                    <div className="flex justify-between items-center mb-3">
-                        <span className="font-bold text-amber-700">{selectedBoothIds.size}件を選択中</span>
-                        <button onClick={() => { setSelectedBoothIds(new Set()); setSelectedBoothId(null); }}
-                            className="w-8 h-8 text-gray-400 active:text-gray-700">✕</button>
-                    </div>
-                    <div className="flex flex-col gap-2">
-                        {/* 整列 */}
-                        <div className="border border-gray-200 rounded-lg p-2">
-                            <p className="text-[11px] font-semibold text-gray-500 mb-1.5">整列</p>
-                            <div className="grid grid-cols-6 gap-1">
-                                {([
-                                    { kind: 'left'    as AlignKind, label: '⇤', title: '左揃え' },
-                                    { kind: 'hcenter' as AlignKind, label: '⇹', title: '左右中央' },
-                                    { kind: 'right'   as AlignKind, label: '⇥', title: '右揃え' },
-                                    { kind: 'top'     as AlignKind, label: '⤒', title: '上揃え' },
-                                    { kind: 'vcenter' as AlignKind, label: '⇳', title: '上下中央' },
-                                    { kind: 'bottom'  as AlignKind, label: '⤓', title: '下揃え' },
-                                ]).map(({ kind, label, title }) => (
-                                    <button key={kind} onClick={() => doAlign(kind)} title={title}
-                                        className="h-9 rounded bg-gray-50 active:bg-gray-200 text-gray-700 text-sm">
-                                        {label}
-                                    </button>
-                                ))}
-                            </div>
-
-                            <p className="text-[11px] font-semibold text-gray-500 mt-2 mb-1.5">
-                                等間隔に分布 <span className="font-normal text-gray-400">(3件以上)</span>
-                            </p>
-                            <div className="grid grid-cols-2 gap-1">
-                                <button onClick={() => doDistribute('h')} disabled={selectedBoothIds.size < 3}
-                                    className="h-9 rounded bg-gray-50 active:bg-gray-200 disabled:opacity-40 text-gray-700 text-xs">
-                                    横に均等
-                                </button>
-                                <button onClick={() => doDistribute('v')} disabled={selectedBoothIds.size < 3}
-                                    className="h-9 rounded bg-gray-50 active:bg-gray-200 disabled:opacity-40 text-gray-700 text-xs">
-                                    縦に均等
-                                </button>
-                            </div>
-
-                            <p className="text-[11px] font-semibold text-gray-500 mt-2 mb-1.5">
-                                隙間を指定して並べ直す
-                            </p>
-                            <div className="flex items-center gap-1.5 mb-1.5">
-                                <input type="number" min={0} max={20} value={lineGap}
-                                    onChange={(e) => setLineGap(Math.max(0, Number(e.target.value)))}
-                                    className="w-14 border rounded px-1 py-1.5 text-xs text-gray-900 text-right" />
-                                <span className="text-[11px] text-gray-500 whitespace-nowrap">
-                                    マス = {lineGap * dims.gridUnitMm}mm
-                                </span>
-                            </div>
-                            <div className="grid grid-cols-2 gap-1">
-                                <button onClick={() => doArrange('h')}
-                                    className="h-9 rounded bg-blue-50 active:bg-blue-100 text-blue-700 text-xs font-medium">
-                                    横に並べる
-                                </button>
-                                <button onClick={() => doArrange('v')}
-                                    className="h-9 rounded bg-blue-50 active:bg-blue-100 text-blue-700 text-xs font-medium">
-                                    縦に並べる
-                                </button>
-                            </div>
-                        </div>
-
-                        <button onClick={rotateSelectedBooths}
-                            className="w-full py-2.5 bg-blue-50 active:bg-blue-100 text-blue-700 rounded-lg text-sm font-medium">
-                            ⟳ まとめて90度回転
-                        </button>
-                        <div className="border border-gray-200 rounded-lg p-2 space-y-1.5">
-                            <p className="text-[11px] font-semibold text-gray-500">まとめて色を変える</p>
-                            {([
-                                { label: '枠線', target: 'stroke' as const },
-                                { label: '背景', target: 'fill'   as const },
-                                { label: '文字', target: 'text'   as const },
-                            ]).map(({ label, target }) => {
-                                // 値は選択中の先頭ブースの色を初期表示に使う
-                                const head = booths.find(b => selectedBoothIds.has(b.id));
-                                const c = head ? resolveBoothColors(head, categoryColors) : null;
-                                const value = !c ? '#cccccc' : target === 'stroke' ? c.stroke : target === 'fill' ? c.fill : c.text;
-                                return (
-                                    <ColorField key={target} label={label} value={value}
-                                        onChange={(hex) => updateSelectedBoothsColor(hex, target)} />
-                                );
-                            })}
-                            <div className="flex items-center gap-2 pt-0.5">
-                                <label className="text-[11px] text-gray-600 shrink-0">文字サイズ</label>
-                                <NumberField value={seatFontSize} min={4} max={200} step={1}
-                                    onCommit={(n) => updateSelectedBoothsFontSize(clampFontSize(n))}
-                                    aria-label="選択中ブースの文字サイズ"
-                                    className="w-16 border border-gray-200 rounded px-2 py-1.5 text-sm text-right text-gray-900 bg-white" />
-                                <span className="text-[10px] text-gray-400">px</span>
-                            </div>
-                        </div>
-                        <button onClick={unplaceSelectedBooths}
-                            className="w-full py-2.5 bg-amber-50 active:bg-amber-100 text-amber-700 rounded-lg text-sm font-medium">
-                            ⇩ まとめて未配置に戻す
-                        </button>
-                        <button onClick={deleteSelectedBooths}
-                            className="w-full py-2.5 bg-red-50 active:bg-red-100 text-red-700 rounded-lg text-sm font-medium">
-                            🗑 まとめて削除
-                        </button>
-                    </div>
-                    <p className="text-[11px] text-gray-400 mt-2 text-center">ドラッグで移動 / 矢印キーで微調整</p>
-                </div>
-            )}
-
-            {/* ── 未配置トレイ ──────────────────────────────────────────── */}
-            {mode === 'booth' && unplacedBooths.length > 0 && selectedBoothIds.size === 0 && (
-                <div className="absolute z-30 inset-x-0 bottom-0 lg:inset-x-auto lg:top-16 lg:right-3 lg:bottom-auto lg:w-64">
-                    <div className="bg-white/97 backdrop-blur shadow-2xl border-t lg:border lg:rounded-xl border-amber-200 rounded-t-2xl">
-                        <button
-                            onClick={() => setIsTrayOpen(o => !o)}
-                            className="w-full flex items-center justify-between px-4 py-2.5 text-sm font-bold text-amber-800"
-                        >
-                            <span>未配置 {unplacedBooths.length}件</span>
-                            <span className={`transition-transform ${isTrayOpen ? '' : 'rotate-180'}`}>▾</span>
-                        </button>
-                        {isTrayOpen && (
-                            <div className="px-3 pb-3">
-                                <p className="text-[11px] text-gray-500 mb-2">タップで画面中央に配置。まとめて並べるなら「自動配置」。</p>
-                                <div className="flex flex-wrap gap-1.5 max-h-[28vh] lg:max-h-[45vh] overflow-y-auto">
-                                    {unplacedBooths.map(b => (
-                                        <button key={b.id}
-                                            onClick={() => placeBoothFromTray(b.id)}
-                                            className="px-2.5 py-2 rounded-lg border border-amber-200 bg-amber-50 active:bg-amber-100 text-xs text-gray-800 max-w-full truncate"
-                                            title={b.name}
-                                        >
-                                            {b.seatNumber ? `${b.seatNumber} · ` : ''}{b.name}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                        )}
-                    </div>
-                </div>
-            )}
-
-            {/* ── 選択中の障害物パネル（会場編集モード） ────────────────── */}
-            {selectedObstacle && mode === 'venue' && activeTool === 'none' && !isBgEditing && (
-                <div className={panelClass}>
-                    <div className="flex justify-between items-center mb-2 border-b pb-2">
-                        <h3 className="font-bold text-gray-900">
-                            {selectedObstacle.type === 'wall' ? '壁' : selectedObstacle.type === 'column' ? '柱' : 'エリア'}のサイズ
-                        </h3>
-                        <button onClick={() => setSelectedObstacleId(null)}
-                            className="w-8 h-8 shrink-0 text-gray-400 active:text-gray-700">✕</button>
-                    </div>
-
-                    <div className="space-y-3">
-                        <div className="grid grid-cols-2 gap-2">
-                            <div>
-                                <label className="text-xs text-gray-700 block mb-1">幅 (mm)</label>
-                                <NumberField min={MIN_OBSTACLE_MM} step={10}
-                                    value={getObstacleSizeMm(selectedObstacle).width}
-                                    onCommit={(n) => updateObstacleSizeMm(
-                                        selectedObstacle, n, getObstacleSizeMm(selectedObstacle).height)}
-                                    className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                            </div>
-                            <div>
-                                <label className="text-xs text-gray-700 block mb-1">高さ (mm)</label>
-                                <NumberField min={MIN_OBSTACLE_MM} step={10}
-                                    value={getObstacleSizeMm(selectedObstacle).height}
-                                    onCommit={(n) => updateObstacleSizeMm(
-                                        selectedObstacle, getObstacleSizeMm(selectedObstacle).width, n)}
-                                    className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                            </div>
-                        </div>
-
-                        <button
-                            onClick={() => handleObstacleChange({
-                                ...selectedObstacle,
-                                width:  Math.max(1, Math.round(selectedObstacle.width)),
-                                height: Math.max(1, Math.round(selectedObstacle.height)),
-                            })}
-                            className="w-full py-2.5 bg-gray-50 active:bg-gray-100 text-gray-600 rounded-lg text-xs font-medium">
-                            マス目に合わせる
-                        </button>
-
-                        <button
-                            onClick={() => {
-                                onObstaclesChange(obstacles.filter(o => o.id !== selectedObstacle.id));
-                                setSelectedObstacleId(null);
-                            }}
-                            className="w-full py-2.5 bg-red-50 active:bg-red-100 text-red-700 rounded-lg text-sm font-medium">
-                            🗑 削除
-                        </button>
-
-                        <p className="text-[11px] text-gray-500">
-                            {formatGrid(selectedObstacle.width)}×{formatGrid(selectedObstacle.height)}マス
-                            （1マス {dims.gridUnitMm}mm）。ハンドルでのリサイズはマス目に丸められます。
-                        </p>
-                    </div>
-                </div>
-            )}
-
-            {/* ── 選択中の入口パネル（会場編集モード） ─────────────────── */}
-            {selectedEntrance && mode === 'venue' && activeTool === 'none' && !isBgEditing && (
-                <div className={panelClass}>
-                    <div className="flex justify-between items-center mb-2 border-b pb-2">
-                        <h3 className="font-bold text-gray-900">入口の設定</h3>
-                        <button onClick={() => setSelectedEntranceId(null)}
-                            className="w-8 h-8 shrink-0 text-gray-400 active:text-gray-700">✕</button>
-                    </div>
-
-                    <div className="space-y-3">
-                        <div>
-                            <label className="text-xs text-gray-700 block mb-1">表示する文字</label>
-                            <input type="text"
-                                value={resolveEntranceLabel(selectedEntrance)}
-                                placeholder="入口"
-                                onChange={(e) => handleEntranceChange(
-                                    { ...selectedEntrance, label: e.target.value },
-                                    { coalesceKey: `entrance-label-${selectedEntrance.id}` })}
-                                className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2">
-                            <div>
-                                <label className="text-xs text-gray-700 block mb-1">幅 (mm)</label>
-                                <NumberField min={MIN_ENTRANCE_MM} step={10}
-                                    value={getEntranceSizeMm(selectedEntrance).width}
-                                    onCommit={(n) => updateEntranceSizeMm(
-                                        selectedEntrance, n, getEntranceSizeMm(selectedEntrance).height)}
-                                    className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                            </div>
-                            <div>
-                                <label className="text-xs text-gray-700 block mb-1">高さ (mm)</label>
-                                <NumberField min={MIN_ENTRANCE_MM} step={10}
-                                    value={getEntranceSizeMm(selectedEntrance).height}
-                                    onCommit={(n) => updateEntranceSizeMm(
-                                        selectedEntrance, getEntranceSizeMm(selectedEntrance).width, n)}
-                                    className="w-full border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                            </div>
-                        </div>
-
-                        <div>
-                            <label className="text-xs text-gray-700 block mb-1">
-                                文字サイズ (px)
-                                <span className="text-[10px] text-gray-400 ml-1">
-                                    文字が枠に収まらないときに小さくします
-                                </span>
-                            </label>
-                            <div className="flex items-center gap-2">
-                                <NumberField min={4} max={200} step={1}
-                                    value={Math.round(resolveEntranceFontSize(
-                                        selectedEntrance, selectedEntrance.height * GRID_SIZE))}
-                                    onCommit={(n) => handleEntranceChange(
-                                        { ...selectedEntrance, fontSize: clampFontSize(n) },
-                                        { coalesceKey: `entrance-font-${selectedEntrance.id}` })}
-                                    className="w-20 border rounded px-2 py-2 text-sm text-gray-900 bg-white" />
-                                {selectedEntrance.fontSize !== undefined && (
-                                    <button
-                                        onClick={() => {
-                                            const next = { ...selectedEntrance };
-                                            delete next.fontSize;
-                                            handleEntranceChange(next);
-                                        }}
-                                        title="枠の大きさに合わせる（自動）"
-                                        className="text-[11px] text-gray-500 active:text-gray-800 px-1">↩ 自動</button>
-                                )}
-                            </div>
-                        </div>
-
-                        <ColorField
-                            label="色（枠線・矢印・文字）"
-                            value={resolveEntranceColor(selectedEntrance)}
-                            onChange={(color) => handleEntranceChange(
-                                { ...selectedEntrance, color },
-                                { coalesceKey: `entrance-color-${selectedEntrance.id}` })}
-                            onReset={selectedEntrance.color && selectedEntrance.color !== DEFAULT_ENTRANCE_COLOR
-                                ? () => handleEntranceChange({ ...selectedEntrance, color: DEFAULT_ENTRANCE_COLOR })
-                                : undefined}
-                        />
-
-                        <div className="flex items-center gap-2">
-                            <button
-                                onClick={() => handleEntranceChange({
-                                    ...selectedEntrance,
-                                    rotation: (((selectedEntrance.rotation ?? 0) + 90) % 360),
-                                })}
-                                className="flex-1 py-2.5 bg-teal-50 active:bg-teal-100 text-teal-700 rounded-lg text-xs font-medium">
-                                ↻ 90°回転（{selectedEntrance.rotation ?? 0}°）
-                            </button>
-                            <label className="flex items-center gap-1.5 text-[11px] text-gray-700 shrink-0">
-                                <input type="checkbox" checked={selectedEntrance.showArrow !== false}
-                                    onChange={(e) => handleEntranceChange(
-                                        { ...selectedEntrance, showArrow: e.target.checked })}
-                                    className="w-4 h-4" />
-                                矢印
-                            </label>
-                        </div>
-
-                        <button
-                            onClick={() => handleEntranceChange({
-                                ...selectedEntrance,
-                                width:  Math.max(1, Math.round(selectedEntrance.width)),
-                                height: Math.max(1, Math.round(selectedEntrance.height)),
-                            })}
-                            className="w-full py-2.5 bg-gray-50 active:bg-gray-100 text-gray-600 rounded-lg text-xs font-medium">
-                            マス目に合わせる
-                        </button>
-
-                        <button
-                            onClick={() => {
-                                onEntrancesChange(entrances.filter(en => en.id !== selectedEntrance.id));
-                                setSelectedEntranceId(null);
-                            }}
-                            className="w-full py-2.5 bg-red-50 active:bg-red-100 text-red-700 rounded-lg text-sm font-medium">
-                            🗑 削除
-                        </button>
-
-                        <p className="text-[11px] text-gray-500">
-                            {formatGrid(selectedEntrance.width)}×{formatGrid(selectedEntrance.height)}マス
-                            （1マス {dims.gridUnitMm}mm）。矢印は会場へ入る向きを表します。
-                        </p>
-                    </div>
-                </div>
-            )}
-
-            {/* ── 会場図面の読み取りダイアログ ───────────────────────────── */}
-            {importDialog && bgImage && (
-                <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 sm:p-4">
-                    <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-xl shadow-2xl p-4 space-y-3">
-                        <div className="flex items-start gap-2">
-                            <div className="flex-1">
-                                <h3 className="text-base font-bold text-gray-800">✨ 会場図面をAIで読み取る</h3>
-                                <p className="text-xs text-gray-500 mt-0.5">図面に書かれた寸法から縮尺と会場の広さを合わせ、壁や柱を会場に置きます。</p>
-                            </div>
-                            <button onClick={() => setImportDialog(false)} className="w-9 h-9 shrink-0 text-gray-400" aria-label="閉じる">✕</button>
-                        </div>
-                        <label className="block">
-                            <span className="text-xs font-semibold text-gray-700">AIへの補足（任意）</span>
-                            <textarea value={importNote} onChange={e => setImportNote(e.target.value)} rows={3}
-                                placeholder="例: 寸法の単位はcm。横幅は18m。右上の倉庫と舞台は使わないので配置しない。下側が入口"
-                                className="mt-1 w-full border border-gray-300 rounded px-3 py-2 text-sm text-gray-900" />
-                        </label>
-                        <div className="space-y-1.5">
-                            <label className="flex items-center gap-2 text-sm text-gray-800">
-                                <input type="checkbox" checked={importScale} onChange={e => setImportScale(e.target.checked)} className="w-4 h-4" />
-                                寸法を読んで縮尺と会場の広さを合わせる
-                            </label>
-                            <label className="flex items-center gap-2 text-sm text-gray-800">
-                                <input type="checkbox" checked={importObstacles} onChange={e => setImportObstacles(e.target.checked)} className="w-4 h-4" />
-                                壁・柱・使わない場所を読み取って置く
-                            </label>
-                        </div>
-                        <div className="flex gap-2">
-                            <button onClick={runVenueImport} disabled={!importScale && !importObstacles}
-                                className="flex-1 h-11 rounded-lg bg-blue-600 text-white text-sm font-bold disabled:opacity-50">
-                                読み取る
-                            </button>
-                            <button onClick={() => setImportDialog(false)}
-                                className="h-11 px-4 rounded-lg border border-gray-300 text-sm text-gray-600">
-                                あとで
-                            </button>
-                        </div>
-                        <p className="text-[10px] text-gray-400">あとから、下絵のツールバーの「AIで読取」か右下のボタンでも読み取れます。</p>
-                    </div>
-                </div>
-            )}
-
-            {/* ── AI解析パネル（会場編集モード） ────────────────────────── */}
-            {mode === 'venue' && bgImage && (
-                <div className="absolute bottom-3 right-2 z-20 bg-white rounded-xl shadow-lg border border-blue-100 overflow-hidden w-40">
-                    <div className="flex border-b border-gray-100">
-                        {(['gemini', 'groq'] as const).map(p => (
-                            <button key={p} onClick={() => setAiProvider(p)}
-                                className={`flex-1 px-2 py-1.5 text-[11px] font-semibold transition ${aiProvider === p ? (p === 'groq' ? 'bg-orange-50 text-orange-700' : 'bg-blue-50 text-blue-700') : 'text-gray-400'}`}>
-                                {p === 'groq' ? 'Groq' : 'Gemini'}
-                            </button>
-                        ))}
-                    </div>
-                    <button
-                        className="px-3 py-2.5 w-full text-left active:bg-blue-50 disabled:opacity-50"
-                        disabled={isReadingDims}
-                        onClick={() => setImportDialog(true)}
-                    >
-                        <span className="font-bold text-sm text-blue-600">{isReadingDims ? '読み取り中…' : '✨ 図面をAIで読取'}</span>
-                        <span className="block text-[10px] text-gray-400">寸法・柱・壁。言葉で補足も可</span>
-                    </button>
-                </div>
-            )}
-
-            {/* ── 左下: エクスポート ────────────────────────────────────── */}
-            <div className="absolute bottom-3 left-2 z-20 flex gap-2 items-center">
-                <div className="bg-white shadow-lg rounded-xl p-1 flex border border-gray-200" role="group" aria-label="図面の種類">
+        <div className="flex h-full w-full flex-col overflow-hidden bg-white">
+            {/* ── 図面バー: 画面の切り替え・図面の種類・書き出し ────────── */}
+            <div className="relative z-30 flex h-12 shrink-0 items-center gap-2 border-b border-line bg-white px-1.5 lg:px-3">
+                <div role="tablist" aria-label="編集するもの" className="flex h-full">
                     {([
-                        { v: 'customer' as DrawingMode, label: '案内図', on: 'bg-sky-600 text-white' },
-                        { v: 'staff' as DrawingMode, label: 'スタッフ用', on: 'bg-amber-600 text-white' },
+                        { v: 'booth' as const, label: 'ブース配置' },
+                        { v: 'venue' as const, label: '会場編集' },
                     ]).map(o => (
-                        <button key={o.v} onClick={() => onDrawingModeChange(o.v)}
-                            title={o.v === 'customer' ? '来場者向け：椅子込みの長方形にブース番号＋一覧表' : '設営用：実寸・椅子・電源・オプション'}
-                            className={`px-2.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap ${drawingMode === o.v ? o.on : 'text-gray-600 active:bg-gray-100'}`}>
+                        <button key={o.v} type="button" role="tab" aria-selected={mode === o.v}
+                            onClick={() => { onModeChange(o.v); setIsUnderlayOpen(false); }} className="tab">
                             {o.label}
                         </button>
                     ))}
                 </div>
-                <button onClick={() => { clearSelection(); setPendingExport('png'); }}
-                    disabled={pendingExport !== null}
-                    className="px-3 py-2.5 bg-emerald-600 active:bg-emerald-700 disabled:opacity-60 text-white rounded-xl shadow-lg text-xs font-semibold"
-                    title="表示中の図面を高画質 PNG で保存">PNG<span className="hidden sm:inline">保存</span></button>
-                <button onClick={() => { clearSelection(); setPendingExport('svg'); }}
-                    disabled={pendingExport !== null}
-                    className="px-3 py-2.5 bg-indigo-600 active:bg-indigo-700 disabled:opacity-60 text-white rounded-xl shadow-lg text-xs font-semibold"
-                    title="表示中の図面をベクター (SVG) で保存">SVG<span className="hidden sm:inline">保存</span></button>
+                <div className="ml-auto flex items-center gap-1.5 lg:gap-3">
+                    <Segmented label="図面の種類" value={drawingMode} onChange={onDrawingModeChange}
+                        options={[
+                            { value: 'staff', label: 'スタッフ用', title: '設営用。実寸のテーブル・椅子・電源・オプションを描きます' },
+                            { value: 'customer', label: '案内図', title: '来場者向け。椅子込みの長方形にブース番号と一覧表を描きます' },
+                        ]} />
+                    <div ref={exportRef} className="relative">
+                        <button type="button" onClick={() => setIsExportOpen(o => !o)} disabled={pendingExport !== null}
+                            aria-expanded={isExportOpen} aria-label="図面を書き出す" title="図面を書き出す"
+                            className="btn btn-quiet max-lg:btn-icon">
+                            <Download size={18} /><span className="hidden lg:inline">書き出す</span>
+                        </button>
+                        {isExportOpen && (
+                            <div className="float absolute right-0 top-full mt-1 w-64 p-1.5">
+                                {([
+                                    { kind: 'png' as const, label: 'PNG画像で保存', hint: 'LINEやメールで送る、印刷する' },
+                                    { kind: 'svg' as const, label: 'SVGで保存', hint: 'Illustratorなどで編集する' },
+                                ]).map(o => (
+                                    <button key={o.kind} type="button" onClick={() => startExport(o.kind)}
+                                        className="block w-full rounded-md px-3 py-2 text-left hover:bg-wash active:bg-wash">
+                                        <span className="block text-sm font-medium">{o.label}</span>
+                                        <span className="hint block">{o.hint}</span>
+                                    </button>
+                                ))}
+                                <p className="hint border-t border-line px-3 pt-2 pb-1 mt-1">
+                                    いま表示中の「{drawingMode === 'customer' ? '案内図' : 'スタッフ用'}」を書き出します。
+                                </p>
+                            </div>
+                        )}
+                    </div>
+                </div>
             </div>
 
-            {/* ── 操作ヒント ────────────────────────────────────────────── */}
-            {(mode === 'venue' || isSpacePanning || activeTool === 'text') && (
-                <div className="absolute bottom-16 left-1/2 -translate-x-1/2 bg-black/70 text-white px-3 py-1.5 rounded-full text-xs pointer-events-none z-20 whitespace-nowrap">
-                    {isSpacePanning ? 'ドラッグで画面移動'
-                        : isCalibrating ? (calibrationPoints.length === 0 ? '始点をクリック' : '終点をクリック')
-                        : isBgEditing ? '下絵を調整中：グリッドに合わせてください'
-                        : activeTool === 'text' ? 'キャンバスをタップしてテキストを追加'
-                        : activeTool === 'entrance' ? 'ドラッグした範囲が入口になります'
-                        : activeTool === 'outlet' ? 'タップした位置にコンセントを置きます'
-                        : activeTool !== 'none' ? 'ドラッグでなぞると連続配置'
-                        : '移動モード'}
+            <div className="relative flex min-h-0 flex-1 flex-col lg:flex-row">
+                {/* ── 道具（スマホは画面下、PCは左） ───────────────────── */}
+                <div role="toolbar" aria-label="道具"
+                    className="z-20 order-last flex shrink-0 gap-0.5 overflow-x-auto border-t border-line bg-white p-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] lg:order-first lg:w-[76px] lg:flex-col lg:overflow-x-visible lg:overflow-y-auto lg:border-r lg:border-t-0 lg:p-1.5">
+                    {mode === 'booth' ? (
+                        <>
+                            <button type="button" className="tool lg:flex-none" onClick={handleAddBooth}>
+                                <Plus size={20} />ブース追加
+                            </button>
+                            <button type="button" className="tool lg:flex-none" onClick={onAutoLayout}
+                                title="すべてのブースを、会場の端から自動で並べ直します">
+                                <LayoutGrid size={20} />自動配置
+                            </button>
+                            <button type="button" className="tool lg:flex-none" aria-pressed={activeTool === 'text'}
+                                onClick={() => setActiveTool(t => (t === 'text' ? 'none' : 'text'))}>
+                                <Type size={20} />文字
+                            </button>
+                            <button type="button" className="tool lg:flex-none" aria-pressed={panelKind === 'settings'}
+                                onClick={() => {
+                                    const open = panelKind !== 'settings';
+                                    if (open) clearSelection();
+                                    setIsSettingsOpen(open);
+                                }}>
+                                <SlidersHorizontal size={20} />表示設定
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            {([
+                                { tool: 'none' as ToolType,     label: '選ぶ', Icon: MousePointer2 },
+                                { tool: 'wall' as ToolType,     label: '壁',       Icon: BrickWall },
+                                { tool: 'column' as ToolType,   label: '柱',       Icon: Square },
+                                { tool: 'entrance' as ToolType, label: '入口',     Icon: DoorOpen },
+                                { tool: 'outlet' as ToolType,   label: '電源', Icon: Plug },
+                                { tool: 'text' as ToolType,     label: '文字', Icon: Type },
+                                { tool: 'eraser' as ToolType,   label: '消す', Icon: Eraser },
+                            ]).map(({ tool, label, Icon }) => (
+                                <button key={tool} type="button" className="tool lg:flex-none"
+                                    aria-pressed={activeTool === tool && !isBgEditing && !isCalibrating}
+                                    onClick={() => pickTool(tool)}>
+                                    <Icon size={20} />{label}
+                                </button>
+                            ))}
+                            <button type="button" className="tool lg:hidden" aria-pressed={isUnderlayOpen}
+                                onClick={() => {
+                                    setActiveTool('none');
+                                    setSelectedObstacleId(null);
+                                    setSelectedEntranceId(null);
+                                    setIsUnderlayOpen(o => !o);
+                                }}>
+                                <ImageIcon size={20} />下絵
+                            </button>
+                        </>
+                    )}
                 </div>
-            )}
 
-            {/* ── Canvas ────────────────────────────────────────────────── */}
-            <div className="flex-grow overflow-hidden" style={{ cursor }}>
+                {/* ── 図面 ─────────────────────────────────────────────── */}
+                <div ref={containerRef} className="relative min-h-0 min-w-0 flex-1 overflow-hidden bg-floor">
+                    <div className="absolute inset-0 touch-none" style={{ cursor }}>
                 <Stage
                     ref={stageRef}
                     width={canvasSize.width}
@@ -2937,7 +1998,7 @@ export default function CanvasArea({
                             setStagePos({ x: e.target.x(), y: e.target.y() });
                         }
                     }}
-                    style={{ background: '#e8ecf1' }}
+                    
                 >
                     <Layer>
                         {/* エクスポート時だけ表示する背景（下地） */}
@@ -3041,8 +2102,8 @@ export default function CanvasArea({
                                 y={Math.min(dragSelect.startY, dragSelect.endY)}
                                 width={Math.abs(dragSelect.endX - dragSelect.startX)}
                                 height={Math.abs(dragSelect.endY - dragSelect.startY)}
-                                fill="rgba(59, 130, 246, 0.08)"
-                                stroke="#3b82f6" strokeWidth={1.5} dash={[6, 4]} listening={false}
+                                fill="rgba(18, 181, 124, 0.12)"
+                                stroke="#00794f" strokeWidth={1.5} dash={[6, 4]} listening={false}
                             />
                         )}
                         {/* スタッフ用: 椅子マーク（重なるものは小さく・省く） */}
@@ -3086,12 +2147,14 @@ export default function CanvasArea({
                             ref={boothTrRef}
                             rotateEnabled={false}
                             keepRatio={false}
-                            anchorSize={16}
-                            anchorCornerRadius={5}
-                            borderStroke="#f59e0b"
-                            borderStrokeWidth={2}
-                            anchorStroke="#d97706"
-                            anchorFill="#fef3c7"
+                            // 四隅は選択中の印（BoothUnit の CornerMarks）が付くので、つまみは辺の中央だけ
+                            enabledAnchors={showResizeAnchors ? ['top-center', 'bottom-center', 'middle-left', 'middle-right'] : []}
+                            anchorSize={12}
+                            anchorCornerRadius={6}
+                            borderEnabled={false}
+                            anchorStroke="#00794f"
+                            anchorStrokeWidth={2}
+                            anchorFill="#ffffff"
                             boundBoxFunc={(oldBox, newBox) =>
                                 (Math.abs(newBox.width) < GRID_SIZE || Math.abs(newBox.height) < GRID_SIZE)
                                     ? oldBox : newBox}
@@ -3229,7 +2292,1026 @@ export default function CanvasArea({
                         )}
                     </Layer>
                 </Stage>
+                    </div>
+
+                    <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex flex-col items-start gap-2 lg:inset-x-3 lg:top-3 [&>*]:pointer-events-auto">
+                        {mode === 'booth' && problemBoothIds.size > 0 && (
+                            <p className="flex items-center gap-1.5 rounded-md bg-danger px-3 py-1.5 text-xs font-medium text-white">
+                                <TriangleAlert size={15} />重なり・はみ出しが{problemBoothIds.size}件あります
+                            </p>
+                        )}
+                        {mode === 'venue' && ['text', 'wall', 'column', 'entrance'].includes(activeTool) && (
+                            <div className="float w-72 max-w-full p-3">
+{activeTool === 'text' && (
+                            <div className="flex flex-wrap items-center gap-2">
+                                <input type="color" value={textSettings.color}
+                                    onChange={(e) => setTextSettings(s => ({ ...s, color: e.target.value }))}
+                                    className="swatch" title="文字色" />
+                                <input type="number" min={8} max={200} step={2} value={textSettings.fontSize}
+                                    onChange={(e) => setTextSettings(s => ({ ...s, fontSize: Number(e.target.value) }))}
+                                    className="field field-sm w-16" title="サイズ" />
+                                <button
+                                    onClick={() => setTextSettings(s => ({ ...s, fontStyle: s.fontStyle.includes('bold') ? s.fontStyle.replace('bold', '').trim() : (s.fontStyle + ' bold').trim() }))}
+                                    aria-label="太字" aria-pressed={textSettings.fontStyle.includes('bold')}
+                                    className={`btn btn-line min-h-8! w-8 p-0! ${textSettings.fontStyle.includes('bold') ? 'border-tape! bg-tape-wash! text-tape-deep!' : ''}`}>B</button>
+                                <span className="hint">次に置く文字の見た目</span>
+                            </div>
+                        )}
+
+                        {(activeTool === 'wall' || activeTool === 'column') && (
+                            <div className="flex flex-col gap-2.5">
+                                <div className="flex items-center gap-2">
+                                    <input type="color" value={obstacleColor} onChange={(e) => setObstacleColor(e.target.value)}
+                                        className="swatch" title="線色" />
+                                    <label className="text-[13px]">線の太さ</label>
+                                    <input type="number" min={1} max={20} step={1} value={obstacleStrokeWidth}
+                                        onChange={(e) => setObstacleStrokeWidth(Number(e.target.value))}
+                                        className="field field-sm w-16" />
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <label className="text-[13px]">幅</label>
+                                    <NumberField min={MIN_OBSTACLE_MM} step={10} value={obstacleDimW}
+                                        onCommit={(n) => setObstacleDimW(Math.max(MIN_OBSTACLE_MM, Math.round(n)))}
+                                        className="field field-sm w-16" />
+                                    <label className="ml-1 text-[13px]">高さ</label>
+                                    <NumberField min={MIN_OBSTACLE_MM} step={10} value={obstacleDimH}
+                                        onCommit={(n) => setObstacleDimH(Math.max(MIN_OBSTACLE_MM, Math.round(n)))}
+                                        className="field field-sm w-16" />
+                                    <span className="hint">mm</span>
+                                </div>
+                                <button
+                                    className="btn btn-line"
+                                    onClick={() => {
+                                        const center = getViewCenterGrid();
+                                        onObstaclesChange([...obstacles, {
+                                            id: `obs-${Date.now()}`,
+                                            x: center.x, y: center.y,
+                                            // 指定した mm をそのまま使う（マス目の倍数に丸めない）
+                                            width:  Math.max(MIN_OBSTACLE_MM, obstacleDimW) / dims.gridUnitMm,
+                                            height: Math.max(MIN_OBSTACLE_MM, obstacleDimH) / dims.gridUnitMm,
+                                            rotation: 0,
+                                            type: activeTool === 'wall' ? 'wall' : 'column',
+                                            color: obstacleColor,
+                                            strokeWidth: obstacleStrokeWidth,
+                                        }]);
+                                    }}
+                                >この大きさで画面中央に置く</button>
+                            </div>
+                        )}
+
+                        {activeTool === 'entrance' && (
+                            <div className="flex flex-col gap-2.5">
+                                <div className="flex items-center gap-2">
+                                    <input type="color" value={entranceColor} onChange={(e) => setEntranceColor(e.target.value)}
+                                        className="swatch" title="入口の色" />
+                                    <input type="text" value={entranceLabel} onChange={(e) => setEntranceLabel(e.target.value)}
+                                        placeholder="入口"
+                                        className="field field-sm flex-1 min-w-0" title="図面に書く文字" />
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                    <label className="text-[13px]">幅</label>
+                                    <NumberField min={MIN_ENTRANCE_MM} step={10} value={entranceDimW}
+                                        onCommit={(n) => setEntranceDimW(Math.max(MIN_ENTRANCE_MM, Math.round(n)))}
+                                        className="field field-sm w-16" />
+                                    <label className="ml-1 text-[13px]">高さ</label>
+                                    <NumberField min={MIN_ENTRANCE_MM} step={10} value={entranceDimH}
+                                        onCommit={(n) => setEntranceDimH(Math.max(MIN_ENTRANCE_MM, Math.round(n)))}
+                                        className="field field-sm w-16" />
+                                    <span className="hint">mm</span>
+                                </div>
+                                <button
+                                    className="btn btn-line"
+                                    onClick={addEntranceAtViewCenter}
+                                >この大きさで画面中央に置く</button>
+                            </div>
+                        )}
+
+                        
+                            </div>
+                        )}
+                    </div>
+
+                    {/* 操作ヒント */}
+                    {(isSpacePanning || isCalibrating || isBgEditing || activeTool !== 'none') && (
+                        <p className="pointer-events-none absolute bottom-16 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-md bg-ink px-3 py-1.5 text-xs text-white">
+                            {isSpacePanning ? 'ドラッグで画面移動'
+                                : isCalibrating ? (calibrationPoints.length === 0 ? '長さがわかる線の、始点をタップ' : '終点をタップ')
+                                : isBgEditing ? '下絵をドラッグして、マス目に合わせてください'
+                                : activeTool === 'text' ? 'タップした位置にテキストを追加します'
+                                : activeTool === 'entrance' ? 'ドラッグした範囲が入口になります'
+                                : activeTool === 'outlet' ? 'タップした位置にコンセントを置きます'
+                                : activeTool === 'eraser' ? 'なぞったところを消します'
+                                : 'なぞったところに続けて置きます'}
+                        </p>
+                    )}
+
+                    {/* 元に戻す・ズーム */}
+                    <div className="absolute bottom-2 left-2 z-20 flex float lg:bottom-3 lg:left-3">
+                        <button type="button" onClick={onUndo} disabled={!canUndo} aria-label="元に戻す" title="元に戻す (Ctrl/⌘+Z)"
+                            className="btn btn-quiet btn-icon"><Undo2 size={18} /></button>
+                        <button type="button" onClick={onRedo} disabled={!canRedo} aria-label="やり直す" title="やり直す (Ctrl/⌘+Shift+Z)"
+                            className="btn btn-quiet btn-icon"><Redo2 size={18} /></button>
+                    </div>
+                    <div className="absolute bottom-2 right-2 z-20 flex items-center float lg:bottom-3 lg:right-3">
+                        <button type="button" onClick={() => zoomBy(0.8)} aria-label="縮小" title="縮小"
+                            className="btn btn-quiet btn-icon"><Minus size={18} /></button>
+                        <span className="w-10 text-center text-xs tabular-nums text-sub">{Math.round(stageScale * 100)}%</span>
+                        <button type="button" onClick={() => zoomBy(1.25)} aria-label="拡大" title="拡大"
+                            className="btn btn-quiet btn-icon"><Plus size={18} /></button>
+                        <button type="button" onClick={fitToView} aria-label="全体を表示" title="全体を表示"
+                            className="btn btn-quiet btn-icon"><Maximize size={17} /></button>
+                    </div>
+                </div>
+
+                {/* ── 未配置（スマホ。PC は右の欄に出す） ──────────────── */}
+                {mode === 'booth' && unplacedBooths.length > 0 && (
+                    <div className="z-20 shrink-0 border-t border-line bg-white lg:hidden">
+                        <button type="button" onClick={() => setIsTrayOpen(o => !o)} aria-expanded={isTrayOpen}
+                            className="flex h-11 w-full items-center gap-2 px-4 text-sm font-semibold">
+                            未配置
+                            <span className="rounded bg-warn-wash px-1.5 text-warn tabular-nums">{unplacedBooths.length}件</span>
+                            <ChevronUp size={18} className={`ml-auto transition-transform ${isTrayOpen ? 'rotate-180' : ''}`} />
+                        </button>
+                        {isTrayOpen && <div className="max-h-[32vh] overflow-y-auto px-4 pb-3">{unplacedList}</div>}
+                    </div>
+                )}
+
+                {/* ── 右の欄（スマホは下からのシート） ─────────────────── */}
+                <aside aria-label="設定"
+                    className={`${isSheetOpen ? 'max-lg:absolute' : 'max-lg:hidden'} overflow-y-auto bg-white max-lg:inset-x-0 max-lg:bottom-0 max-lg:z-40 max-lg:max-h-[50%] max-lg:rounded-t-xl max-lg:border-t max-lg:border-line max-lg:shadow-[0_-4px_16px_rgb(32_39_43/0.16)] lg:w-[320px] lg:shrink-0 lg:border-l lg:border-line`}>
+                    {panelKind === 'idle' && (
+                        <div className="p-4">
+                            <PanelHeader title="配置の状況" />
+                            <dl className="mb-4 grid grid-cols-3 divide-x divide-line border-y border-line py-2">
+                                {([
+                                    { k: '配置済み', n: placedBooths.length - emptySlotCount, warn: false },
+                                    { k: '空席', n: emptySlotCount, warn: false },
+                                    { k: '未配置', n: unplacedBooths.length, warn: unplacedBooths.length > 0 },
+                                ]).map(({ k, n, warn }) => (
+                                    <div key={k} className="px-3 first:pl-0">
+                                        <dt className="hint">{k}</dt>
+                                        <dd className={`text-xl font-semibold tabular-nums ${warn ? 'text-warn' : ''}`}>{n}</dd>
+                                    </div>
+                                ))}
+                            </dl>
+                            {unplacedBooths.length > 0 ? (
+                                <>
+                                    <p className="subhead mb-1">未配置の出展者</p>
+                                    {unplacedList}
+                                </>
+                            ) : (
+                                <p className="hint">図面のブースを選ぶと、名前・大きさ・色をここで変えられます。空いている所をドラッグすると、まとめて選べます。</p>
+                            )}
+                        </div>
+                    )}
+
+                    {panelKind === 'settings' && (
+                        <div className="flex flex-col gap-4 p-4">
+                            <PanelHeader title="表示設定" onClose={() => setIsSettingsOpen(false)} />
+                        <div className="flex items-center gap-2">
+                            <span className="text-[13px] shrink-0">文字サイズ</span>
+                            <input type="range" min={8} max={40} step={1} value={Math.min(40, seatFontSize)}
+                                onChange={(e) => onSeatFontSizeChange(Number(e.target.value))}
+                                className="flex-1 min-w-0" />
+                            <NumberField value={seatFontSize} min={4} max={200} step={1}
+                                onCommit={(n) => onSeatFontSizeChange(clampFontSize(n))}
+                                aria-label="ブースの文字サイズ"
+                                className="field field-sm w-16 shrink-0 text-right" />
+                        </div>
+
+                        <div className="border-t border-line pt-4 space-y-1.5">
+                            <label className="check">
+                                <input type="checkbox" checked={snapEnabled}
+                                    onChange={(e) => setSnapEnabled(e.target.checked)} />
+                                ドラッグ時に他のブースへ吸着
+                            </label>
+                            <label className="check">
+                                <input type="checkbox" checked={avoidObstacles}
+                                    onChange={(e) => setAvoidObstacles(e.target.checked)} />
+                                <span>
+                                    壁・柱との重なりを警告
+                                    <span className="hint block">
+                                        会場の外周を壁で囲っている場合はオフに
+                                    </span>
+                                </span>
+                            </label>
+                            <label className="check">
+                                <input type="checkbox" checked={avoidEntrances}
+                                    onChange={(e) => setAvoidEntrances(e.target.checked)} />
+                                <span>
+                                    入口をふさぐブースを警告
+                                    <span className="hint block">
+                                        入口の上にブースを置くと赤くなります
+                                    </span>
+                                </span>
+                            </label>
+                        </div>
+
+                        <div className="border-t border-line pt-4 space-y-2">
+                            <p className="subhead">
+                                {drawingMode === 'customer' ? '案内図（来場者向け）' : 'スタッフ用図面（設営）'}に描くもの
+                            </p>
+                            {drawingMode === 'customer' ? (
+                                <div className="space-y-1.5">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-[13px] shrink-0">椅子スペース</span>
+                                        <NumberField value={drawing.chairDepthMm} min={0} max={3000} step={50}
+                                            onCommit={(n) => onDrawingChange({ ...drawing, chairDepthMm: Math.max(0, Math.min(3000, Math.round(n))) })}
+                                            aria-label="椅子スペースの奥行"
+                                            className="field field-sm w-16 text-right" />
+                                        <span className="hint">mm</span>
+                                        <select value={drawing.chairSide}
+                                            onChange={(e) => onDrawingChange({ ...drawing, chairSide: e.target.value as DrawingSettings['chairSide'] })}
+                                            className="field field-sm">
+                                            <option value="front">通路側（おすすめ）</option>
+                                            <option value="back">奥側（椅子の位置）</option>
+                                            <option value="both">両側</option>
+                                        </select>
+                                    </div>
+                                    <p className="hint">
+                                        位置は実際のテーブルのまま、大きめの長方形で描きます。長方形どうしは重ならないよう自動で調整します（ロの字の島は「通路側」がきれいにそろいます）。
+                                    </p>
+                                    <label className="check">
+                                        <input type="checkbox" checked={drawing.guideNumberOnly}
+                                            onChange={(e) => onDrawingChange({ ...drawing, guideNumberOnly: e.target.checked })} />
+                                        ブースには番号だけを書く（名前は一覧表へ）
+                                    </label>
+                                </div>
+                            ) : (
+                                <p className="hint">
+                                    テーブルは実寸。椅子（□）、電源、オプション、メモを描きます。コンセントは「会場編集」で置けます。
+                                </p>
+                            )}
+                            <label className="check">
+                                <input type="checkbox" checked={listCfg.visible}
+                                    onChange={(e) => updateList({ visible: e.target.checked })} />
+                                {drawingMode === 'customer' ? 'ブース一覧表を図面に置く' : '設営一覧表を図面に置く'}
+                            </label>
+                            {listCfg.visible && (
+                                <div className="space-y-2.5 pl-6">
+                                    <label className="flex items-center gap-2 text-[13px]">
+                                        見出し
+                                        <input type="text" value={listCfg.title}
+                                            onChange={(e) => updateList({ title: e.target.value }, { coalesceKey: `${listKey}-title` })}
+                                            className="field field-sm flex-1 min-w-0" />
+                                    </label>
+                                    <div className="grid grid-cols-3 gap-2">
+                                        {([
+                                            { label: '文字', value: listCfg.fontSize, min: 6, max: 120, step: 1, commit: (n: number) => updateList({ fontSize: clampFontSize(n) }) },
+                                            { label: '列数', value: listCfg.columns, min: 1, max: 8, step: 1, commit: (n: number) => updateList({ columns: Math.max(1, Math.min(8, Math.round(n))) }) },
+                                            { label: '倍率 (%)', value: Math.round(listCfg.scale * 100), min: 20, max: 500, step: 5, commit: (n: number) => updateList({ scale: clampLegendScale(n / 100) }) },
+                                        ]).map(f => (
+                                            <label key={f.label}>
+                                                <span className="label">{f.label}</span>
+                                                <NumberField value={f.value} min={f.min} max={f.max} step={f.step}
+                                                    onCommit={f.commit} className="field field-sm w-full text-right" />
+                                            </label>
+                                        ))}
+                                    </div>
+                                    <p className="hint">図面上でドラッグして移動できます。</p>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="border-t border-line pt-4 space-y-1.5">
+                            <label className="check">
+                                <input type="checkbox" checked={drawing.uniformStroke}
+                                    onChange={(e) => onDrawingChange({ ...drawing, uniformStroke: e.target.checked })} />
+                                線の色を1色にそろえる（カテゴリは塗りつぶし色で分ける）
+                            </label>
+                            {drawing.uniformStroke && (
+                                <ColorField label="線の色" value={drawing.strokeColor}
+                                    onChange={(hex) => onDrawingChange({ ...drawing, strokeColor: hex }, { coalesceKey: 'uniform-stroke' })} />
+                            )}
+                        </div>
+
+                        <div className="border-t border-line pt-4">
+                            <ColorField
+                                label="背景色（図面の地色。出力にも反映）"
+                                value={backgroundColor}
+                                onChange={onBackgroundColorChange}
+                                onReset={backgroundColor.toLowerCase() !== DEFAULT_BACKGROUND_COLOR
+                                    ? () => onBackgroundColorChange(DEFAULT_BACKGROUND_COLOR)
+                                    : undefined}
+                            />
+                        </div>
+
+                        <details className="border-t border-line pt-4">
+                            <summary className="subhead">カテゴリごとの色</summary>
+                            <p className="hint mt-2 mb-3">
+                                枠線・背景（塗り）・文字を別々に指定できます。個別に色を変えたブースはそちらが優先されます。
+                            </p>
+                            {CATEGORY_PRESETS.map(({ key }) => {
+                                const c = resolveCategoryColors(key, categoryColors);
+                                const setColor = (patch: Partial<{ stroke: string; fill: string; text: string }>) =>
+                                    onCategoryColorsChange({ ...categoryColors, [key]: { ...c, ...patch } });
+                                return (
+                                    <div key={key} className="mb-4">
+                                        <div className="flex items-center gap-2">
+                                            <span className="truncate text-[13px] font-medium">{key}</span>
+                                            {categoryColors[key] && (
+                                                <button className="link ml-auto"
+                                                    title="既定の色に戻す"
+                                                    onClick={() => {
+                                                        const next = { ...categoryColors };
+                                                        delete next[key];
+                                                        onCategoryColorsChange(next);
+                                                    }}>戻す</button>
+                                            )}
+                                        </div>
+                                        <div className="mt-1 grid grid-cols-3 gap-2">
+                                            <ColorField className="min-w-0" label="枠線" value={c.stroke}
+                                                onChange={(hex) => setColor({ stroke: hex })} />
+                                            <ColorField className="min-w-0" label="背景" value={c.fill}
+                                                onChange={(hex) => setColor({ fill: hex })} />
+                                            <ColorField className="min-w-0" label="文字" value={c.text ?? c.stroke}
+                                                onChange={(hex) => setColor({ text: hex })} />
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </details>
+
+                        <div className="border-t border-line pt-4 space-y-2">
+                            <label className="check">
+                                <input type="checkbox" checked={legend.visible}
+                                    onChange={(e) => toggleLegend(e.target.checked)} />
+                                凡例を図面に置く
+                            </label>
+                            {legend.visible && (
+                                <div className="space-y-2.5 pl-6">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-[13px] w-12 shrink-0">見出し</span>
+                                        <input type="text" value={legend.title} placeholder="（なし）"
+                                            onChange={(e) => onLegendChange({ ...legend, title: e.target.value }, { coalesceKey: 'legend-title' })}
+                                            className="field field-sm flex-1 min-w-0" />
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-[13px] w-12 shrink-0">文字</span>
+                                        <input type="range" min={8} max={48} step={1} value={Math.min(48, legend.fontSize)}
+                                            onChange={(e) => onLegendChange({ ...legend, fontSize: Number(e.target.value) }, { coalesceKey: 'legend-font' })}
+                                            className="flex-1 min-w-0" />
+                                        <NumberField value={legend.fontSize} min={4} max={200} step={1}
+                                            onCommit={(n) => onLegendChange({ ...legend, fontSize: clampFontSize(n) }, { coalesceKey: 'legend-font' })}
+                                            aria-label="凡例の文字サイズ"
+                                            className="field field-sm w-16 shrink-0 text-right" />
+                                    </div>
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-[13px] w-12 shrink-0">倍率</span>
+                                        <input type="range" min={20} max={300} step={5} value={Math.min(300, Math.round(legend.scale * 100))}
+                                            onChange={(e) => onLegendChange({ ...legend, scale: Number(e.target.value) / 100 }, { coalesceKey: 'legend-scale' })}
+                                            className="flex-1 min-w-0" />
+                                        <NumberField value={Math.round(legend.scale * 100)} min={20} max={500} step={5}
+                                            onCommit={(n) => onLegendChange({ ...legend, scale: clampLegendScale(n / 100) }, { coalesceKey: 'legend-scale' })}
+                                            aria-label="凡例の倍率(%)"
+                                            className="field field-sm w-16 shrink-0 text-right" />
+                                    </div>
+                                    <label className="check">
+                                        <input type="checkbox" checked={legend.showOther}
+                                            onChange={(e) => onLegendChange({ ...legend, showOther: e.target.checked })} />
+                                        「その他」も載せる
+                                    </label>
+                                    <p className="hint">
+                                        図面上でドラッグして移動できます。枠の大きさは文字サイズと倍率で決まります。
+                                        載るのは配置済みブースのカテゴリだけです。
+                                    </p>
+                                    {legendItems.length === 0 && (
+                                        <p className="text-xs text-warn">
+                                            載せるカテゴリが無いため、凡例は表示されていません。
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        <details className="border-t border-line pt-4">
+                            <summary className="subhead">操作のしかた</summary>
+                            <dl className="hint mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+                                {([
+                                    ['1本指', '画面を動かす'],
+                                    ['2本指', '拡大・縮小'],
+                                    ['スペース＋ドラッグ', '画面を動かす（PC）'],
+                                    ['空白をドラッグ', 'まとめて選ぶ（PC）'],
+                                    ['Shift＋クリック', '選択に加える'],
+                                    ['矢印キー', '1マス動かす。Shiftで5マス'],
+                                    ['R', '90度回転'],
+                                    ['Ctrl＋A / Esc', 'すべて選ぶ / 選択をやめる'],
+                                    ['Delete', '削除'],
+                                ]).map(([k, v]) => (
+                                    <React.Fragment key={k}>
+                                        <dt className="font-medium text-ink">{k}</dt>
+                                        <dd>{v}</dd>
+                                    </React.Fragment>
+                                ))}
+                            </dl>
+                        </details>
+                        </div>
+                    )}
+
+            {selectedBooth?.isEmptySlot && selectedBoothIds.size <= 1 && mode === 'booth' && (() => {
+                const type = seatTypeKey(selectedBooth);
+                const waiting = booths.filter(b => !b.isEmptySlot && b.isPlaced === false);
+                const same  = waiting.filter(b => seatTypeKey(b) === type);
+                const other = waiting.filter(b => seatTypeKey(b) !== type);
+                const assign = (exId: string) => {
+                    onBoothsChange(assignToSlot(booths, selectedBooth.id, exId));
+                };
+                const btn = (b: Booth, otherType: boolean) => {
+                    const notes = [
+                        b.category,
+                        b.preferences.power ? '電源が必要' : '',
+                        b.preferences.wall ? '壁側希望' : '',
+                        otherType ? seatTypeKey(b) : '',
+                    ].filter(Boolean).join('、');
+                    return (
+                        <li key={b.id}>
+                            <button type="button" onClick={() => assign(b.id)}
+                                className="block w-full px-1 py-2 text-left hover:bg-wash active:bg-wash">
+                                <span className="block truncate text-[13px] font-medium">{b.name}</span>
+                                <span className="hint block truncate">{notes}</span>
+                            </button>
+                        </li>
+                    );
+                };
+                return (
+                    <div className="p-4">
+                        <PanelHeader title={<>空席 {selectedBooth.seatNumber}</>} onClose={() => { setSelectedBoothId(null); setSelectedBoothIds(new Set()); }} />
+                        <p className="hint mb-2">
+                            {type}{selectedBooth.slotZone === 'wall' ? '（壁沿い）' : '（島）'}の席です。ここに置く出展者を選んでください。
+                        </p>
+                        {waiting.length === 0 ? (
+                            <p className="hint">未配置の出展者がいません。シートを読み込むと選べます。</p>
+                        ) : (
+                            <ul className="divide-y divide-line border-y border-line lg:max-h-[50vh] lg:overflow-y-auto">
+                                {same.map(b => btn(b, false))}
+                                {other.length > 0 && <li className="bg-wash px-1 py-1.5 text-xs font-medium text-sub">別の席タイプ</li>}
+                                {other.map(b => btn(b, true))}
+                            </ul>
+                        )}
+                        <div className="grid grid-cols-2 gap-2 mt-3">
+                            <button onClick={rotateSelectedBooths}
+                                className="btn btn-line"><RotateCw size={16} />90度回転</button>
+                            <button onClick={deleteSelectedBooths}
+                                className="btn btn-danger"><Trash2 size={16} />この席を削除</button>
+                        </div>
+                        <div className="mt-2">
+                            <label className="label">席番号</label>
+                            <input type="text" value={selectedBooth.seatNumber || ''}
+                                onChange={(e) => updateBooth(selectedBooth.id, { seatNumber: e.target.value || undefined }, `booth-seat-${selectedBooth.id}`)}
+                                className="field w-full" />
+                        </div>
+                    </div>
+                );
+            })()}
+
+            {selectedBooth && !selectedBooth.isEmptySlot && selectedBoothIds.size <= 1 && mode === 'booth' && (
+                <div className="p-4">
+                    <PanelHeader title={<>{selectedBooth.name}</>} onClose={() => { setSelectedBoothId(null); setSelectedBoothIds(new Set()); }} />
+                    <div className="mb-4 grid grid-cols-4 gap-1 border-y border-line py-1">
+                        <button type="button" onClick={rotateSelectedBooths} className="tool min-w-0!"><RotateCw size={18} />90度回転</button>
+                        <button type="button" onClick={() => onBoothsChange(vacateSlot(booths, selectedBooth.id))}
+                            title="席はそのまま残し、出展者だけを未配置に戻します" className="tool min-w-0!"><UserMinus size={18} />空席にする</button>
+                        <button type="button" onClick={unplaceSelectedBooths}
+                            title="図面から外して、未配置に戻します" className="tool min-w-0!"><Undo2 size={18} />未配置へ</button>
+                        <button type="button" onClick={deleteSelectedBooths} className="tool min-w-0! text-danger!"><Trash2 size={18} />削除</button>
+                    </div>
+
+                    <div className="space-y-4">
+                        <div>
+                            <label className="label">出展者名</label>
+                            <input type="text" value={selectedBooth.name}
+                                onChange={(e) => onBoothsChange(
+                                    booths.map(b => b.id === selectedBooth.id ? { ...b, name: e.target.value } : b),
+                                    { coalesceKey: `booth-name-${selectedBooth.id}` })}
+                                className="field w-full" />
+                        </div>
+
+                        <div>
+                            <label className="label">座席番号</label>
+                            <input type="text" value={selectedBooth.seatNumber || ''}
+                                onChange={(e) => onBoothsChange(
+                                    booths.map(b => b.id === selectedBooth.id ? { ...b, seatNumber: e.target.value || undefined } : b),
+                                    { coalesceKey: `booth-seat-${selectedBooth.id}` })}
+                                placeholder="例: A-01"
+                                className="field w-full" />
+                        </div>
+
+                        <div>
+                            <label className="label">カテゴリ</label>
+                            <select value={selectedBooth.category}
+                                onChange={(e) => updateBooth(selectedBooth.id, { category: e.target.value as VendorCategory })}
+                                className="field w-full">
+                                {VALID_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                            </select>
+                        </div>
+
+                        <div className="space-y-3 border-y border-line py-4">
+                            <p className="subhead">設営に必要なもの</p>
+                            <div className="flex flex-wrap gap-x-4 gap-y-1">
+                                <label className="check">
+                                    <input type="checkbox" checked={!!selectedBooth.preferences.power}
+                                        onChange={(e) => updateBooth(selectedBooth.id, { preferences: { ...selectedBooth.preferences, power: e.target.checked } })} />
+                                    電源が必要
+                                </label>
+                                <label className="check">
+                                    <input type="checkbox" checked={selectedBooth.preferences.wall}
+                                        onChange={(e) => updateBooth(selectedBooth.id, { preferences: { ...selectedBooth.preferences, wall: e.target.checked } })} />
+                                    壁側希望
+                                </label>
+                                <label className="check">
+                                    <input type="checkbox" checked={!!selectedBooth.preferences.nearEntrance}
+                                        onChange={(e) => updateBooth(selectedBooth.id, { preferences: { ...selectedBooth.preferences, nearEntrance: e.target.checked } })} />
+                                    入口の近く
+                                </label>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <label className="text-[13px] shrink-0">椅子</label>
+                                <NumberField value={selectedBooth.chairs ?? 0} min={0} max={20} step={1}
+                                    onCommit={(n) => updateBooth(selectedBooth.id, { chairs: Math.max(0, Math.min(20, Math.round(n))) })}
+                                    aria-label="椅子の数"
+                                    className="field field-sm w-16 text-right" />
+                                <span className="hint">脚</span>
+                            </div>
+                            <div>
+                                <label className="label">オプション（読点区切り）</label>
+                                <input type="text" value={(selectedBooth.options ?? []).join('、')}
+                                    onChange={(e) => updateBooth(selectedBooth.id, {
+                                        options: e.target.value.split(/[、,，]/).map(x => x.trim()).filter(Boolean),
+                                    }, `booth-options-${selectedBooth.id}`)}
+                                    placeholder="例: 延長コード、パーテーション"
+                                    className="field w-full" />
+                            </div>
+                            <div>
+                                <label className="label">スタッフメモ</label>
+                                <input type="text" value={selectedBooth.note ?? ''}
+                                    onChange={(e) => updateBooth(selectedBooth.id, { note: e.target.value || undefined }, `booth-note-${selectedBooth.id}`)}
+                                    className="field w-full" />
+                            </div>
+                        </div>
+
+                        <div>
+                            <label className="label">出展者を入れ替え</label>
+                            <select
+                                value={selectedBooth.id}
+                                onChange={(e) => {
+                                    const targetId = e.target.value;
+                                    if (targetId === selectedBooth.id) return;
+                                    const target = booths.find(b => b.id === targetId);
+                                    if (!target) return;
+                                    const pick = (b: Booth) => ({
+                                        name: b.name, category: b.category, seatNumber: b.seatNumber,
+                                        preferences: b.preferences, color: b.color,
+                                        chairs: b.chairs, options: b.options, note: b.note,
+                                        strokeColor: b.strokeColor, fillColor: b.fillColor, textColor: b.textColor,
+                                    });
+                                    // 2つの座席の中身だけを入れ替える（位置はそのまま）
+                                    onBoothsChange(booths.map(b => {
+                                        if (b.id === selectedBooth.id) return { ...b, ...pick(target) };
+                                        if (b.id === targetId)          return { ...b, ...pick(selectedBooth) };
+                                        return b;
+                                    }));
+                                }}
+                                className="field w-full"
+                            >
+                                {booths.map(b => (
+                                    <option key={b.id} value={b.id}>
+                                        {b.seatNumber ? `#${b.seatNumber} ` : ''}{b.name}{b.isPlaced === false ? ' (未配置)' : ''}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                            <div>
+                                <label className="label">幅 (mm)</label>
+                                <input type="number" step={10}
+                                    value={getBoothSizeMm(selectedBooth, dims).width}
+                                    onChange={(e) => updateBoothSize(selectedBooth.id, Number(e.target.value), getBoothSizeMm(selectedBooth, dims).depth)}
+                                    className={`field w-full ${selectedBooth.sizeMm ? '' : 'field-auto'}`} />
+                            </div>
+                            <div>
+                                <label className="label">奥行 (mm)</label>
+                                <input type="number" step={10}
+                                    value={getBoothSizeMm(selectedBooth, dims).depth}
+                                    onChange={(e) => updateBoothSize(selectedBooth.id, getBoothSizeMm(selectedBooth, dims).width, Number(e.target.value))}
+                                    className={`field w-full ${selectedBooth.sizeMm ? '' : 'field-auto'}`} />
+                            </div>
+                        </div>
+
+                        <div className="space-y-2.5 border-t border-line pt-4">
+                            <p className="subhead">このブースの見た目</p>
+                            {([
+                                { label: '枠線', target: 'stroke' as const, field: 'strokeColor' as const },
+                                { label: '背景', target: 'fill'   as const, field: 'fillColor'   as const },
+                                { label: '文字', target: 'text'   as const, field: 'textColor'   as const },
+                            ]).map(({ label, target, field }) => {
+                                const c = resolveBoothColors(selectedBooth, categoryColors);
+                                const value = target === 'stroke' ? c.stroke : target === 'fill' ? c.fill : c.text;
+                                return (
+                                    <ColorField key={target} label={label} value={value}
+                                        onChange={(hex) => updateSelectedBoothsColor(hex, target)}
+                                        onReset={selectedBooth[field] ? () => resetBoothColor(selectedBooth.id, target) : undefined} />
+                                );
+                            })}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            <label className="text-[13px] shrink-0">文字サイズ</label>
+                            <NumberField value={selectedBooth.fontSize ?? seatFontSize} min={4} max={200} step={1}
+                                onCommit={(n) => updateSelectedBoothsFontSize(clampFontSize(n))}
+                                aria-label="このブースの文字サイズ"
+                                className={`field field-sm w-16 text-right ${selectedBooth.fontSize ? '' : 'field-auto'}`} />
+                            <span className="hint">px</span>
+                            {selectedBooth.fontSize !== undefined && (
+                                <button onClick={() => resetBoothFontSize(selectedBooth.id)} title="全体の文字サイズに戻す"
+                                    className="link ml-auto whitespace-nowrap">全体に合わせる</button>
+                            )}
+                        </div>
+
+                        <p className="hint">
+                            基本の卓は{dims.baseTableWidthMm}×{dims.baseTableDepthMm}mm、1マスは{dims.gridUnitMm}mmです。
+                            {selectedBooth.sizeMm && (
+                                <button type="button" className="link ml-2"
+                                    onClick={() => onBoothsChange(booths.map(b =>
+                                        b.id === selectedBooth.id ? { ...b, sizeMm: undefined } : b))}>
+                                    基本の大きさに戻す
+                                </button>
+                            )}
+                        </p>
+                    </div>
+                </div>
+            )}
+
+            {selectedBoothIds.size > 1 && mode === 'booth' && (
+                <div className="p-4">
+                    <PanelHeader title={<>{selectedBoothIds.size}件を選択中</>} onClose={() => { setSelectedBoothIds(new Set()); setSelectedBoothId(null); }} />
+                    <div className="flex flex-col gap-2">
+                        {/* 整列 */}
+                        <div className="border-y border-line py-4">
+                            <p className="subhead mb-1.5">整列</p>
+                            <div className="grid grid-cols-6 gap-1">
+                                {([
+                                    { kind: 'left'    as AlignKind, Icon: AlignStartVertical, title: '左揃え' },
+                                    { kind: 'hcenter' as AlignKind, Icon: AlignCenterVertical, title: '左右中央' },
+                                    { kind: 'right'   as AlignKind, Icon: AlignEndVertical, title: '右揃え' },
+                                    { kind: 'top'     as AlignKind, Icon: AlignStartHorizontal, title: '上揃え' },
+                                    { kind: 'vcenter' as AlignKind, Icon: AlignCenterHorizontal, title: '上下中央' },
+                                    { kind: 'bottom'  as AlignKind, Icon: AlignEndHorizontal, title: '下揃え' },
+                                ]).map(({ kind, Icon, title }) => (
+                                    <button key={kind} onClick={() => doAlign(kind)} title={title} aria-label={title}
+                                        className="btn btn-quiet px-0!">
+                                        <Icon size={18} />
+                                    </button>
+                                ))}
+                            </div>
+
+                            <p className="subhead mt-4 mb-1.5">
+                                等間隔に分布 <span className="font-normal text-sub">(3件以上)</span>
+                            </p>
+                            <div className="grid grid-cols-2 gap-2">
+                                <button onClick={() => doDistribute('h')} disabled={selectedBoothIds.size < 3}
+                                    className="btn btn-line">
+                                    横に均等
+                                </button>
+                                <button onClick={() => doDistribute('v')} disabled={selectedBoothIds.size < 3}
+                                    className="btn btn-line">
+                                    縦に均等
+                                </button>
+                            </div>
+
+                            <p className="subhead mt-4 mb-1.5">
+                                隙間を指定して並べ直す
+                            </p>
+                            <div className="flex items-center gap-1.5 mb-1.5">
+                                <input type="number" min={0} max={20} value={lineGap}
+                                    onChange={(e) => setLineGap(Math.max(0, Number(e.target.value)))}
+                                    className="field field-sm w-16 text-right" />
+                                <span className="hint whitespace-nowrap">
+                                    マス = {lineGap * dims.gridUnitMm}mm
+                                </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                                <button onClick={() => doArrange('h')}
+                                    className="btn btn-line">
+                                    横に並べる
+                                </button>
+                                <button onClick={() => doArrange('v')}
+                                    className="btn btn-line">
+                                    縦に並べる
+                                </button>
+                            </div>
+                        </div>
+
+                        <button onClick={rotateSelectedBooths}
+                            className="btn btn-line w-full">
+                            <RotateCw size={16} />まとめて90度回転
+                        </button>
+                        <div className="space-y-2.5 border-y border-line py-4">
+                            <p className="subhead">まとめて色を変える</p>
+                            {([
+                                { label: '枠線', target: 'stroke' as const },
+                                { label: '背景', target: 'fill'   as const },
+                                { label: '文字', target: 'text'   as const },
+                            ]).map(({ label, target }) => {
+                                // 値は選択中の先頭ブースの色を初期表示に使う
+                                const head = booths.find(b => selectedBoothIds.has(b.id));
+                                const c = head ? resolveBoothColors(head, categoryColors) : null;
+                                const value = !c ? '#cccccc' : target === 'stroke' ? c.stroke : target === 'fill' ? c.fill : c.text;
+                                return (
+                                    <ColorField key={target} label={label} value={value}
+                                        onChange={(hex) => updateSelectedBoothsColor(hex, target)} />
+                                );
+                            })}
+                            <div className="flex items-center gap-2 pt-0.5">
+                                <label className="text-[13px] shrink-0">文字サイズ</label>
+                                <NumberField value={seatFontSize} min={4} max={200} step={1}
+                                    onCommit={(n) => updateSelectedBoothsFontSize(clampFontSize(n))}
+                                    aria-label="選択中ブースの文字サイズ"
+                                    className="field field-sm w-16 text-right" />
+                                <span className="hint">px</span>
+                            </div>
+                        </div>
+                        <button onClick={unplaceSelectedBooths}
+                            className="btn btn-line w-full">
+                            <Undo2 size={16} />まとめて未配置に戻す
+                        </button>
+                        <button onClick={deleteSelectedBooths}
+                            className="btn btn-danger w-full">
+                            <Trash2 size={16} />まとめて削除
+                        </button>
+                    </div>
+                    <p className="hint mt-3">ドラッグか矢印キーで、まとめて動かせます。</p>
+                </div>
+            )}
+
+            {selectedObstacle && mode === 'venue' && activeTool === 'none' && !isBgEditing && (
+                <div className="p-4">
+                    <PanelHeader title={<>{selectedObstacle.type === 'wall' ? '壁' : selectedObstacle.type === 'column' ? '柱' : 'エリア'}のサイズ</>} onClose={() => setSelectedObstacleId(null)} />
+
+                    <div className="space-y-3">
+                        <div className="grid grid-cols-2 gap-2">
+                            <div>
+                                <label className="label">幅 (mm)</label>
+                                <NumberField min={MIN_OBSTACLE_MM} step={10}
+                                    value={getObstacleSizeMm(selectedObstacle).width}
+                                    onCommit={(n) => updateObstacleSizeMm(
+                                        selectedObstacle, n, getObstacleSizeMm(selectedObstacle).height)}
+                                    className="field w-full" />
+                            </div>
+                            <div>
+                                <label className="label">高さ (mm)</label>
+                                <NumberField min={MIN_OBSTACLE_MM} step={10}
+                                    value={getObstacleSizeMm(selectedObstacle).height}
+                                    onCommit={(n) => updateObstacleSizeMm(
+                                        selectedObstacle, getObstacleSizeMm(selectedObstacle).width, n)}
+                                    className="field w-full" />
+                            </div>
+                        </div>
+
+                        <button
+                            onClick={() => handleObstacleChange({
+                                ...selectedObstacle,
+                                width:  Math.max(1, Math.round(selectedObstacle.width)),
+                                height: Math.max(1, Math.round(selectedObstacle.height)),
+                            })}
+                            className="btn btn-line w-full">
+                            マス目に合わせる
+                        </button>
+
+                        <button
+                            onClick={() => {
+                                onObstaclesChange(obstacles.filter(o => o.id !== selectedObstacle.id));
+                                setSelectedObstacleId(null);
+                            }}
+                            className="btn btn-danger w-full">
+                            <Trash2 size={16} />削除
+                        </button>
+
+                        <p className="hint">
+                            {formatGrid(selectedObstacle.width)}×{formatGrid(selectedObstacle.height)}マス
+                            （1マス {dims.gridUnitMm}mm）。ハンドルでのリサイズはマス目に丸められます。
+                        </p>
+                    </div>
+                </div>
+            )}
+
+            {selectedEntrance && mode === 'venue' && activeTool === 'none' && !isBgEditing && (
+                <div className="p-4">
+                    <PanelHeader title={<>入口の設定</>} onClose={() => setSelectedEntranceId(null)} />
+
+                    <div className="space-y-3">
+                        <div>
+                            <label className="label">表示する文字</label>
+                            <input type="text"
+                                value={resolveEntranceLabel(selectedEntrance)}
+                                placeholder="入口"
+                                onChange={(e) => handleEntranceChange(
+                                    { ...selectedEntrance, label: e.target.value },
+                                    { coalesceKey: `entrance-label-${selectedEntrance.id}` })}
+                                className="field w-full" />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                            <div>
+                                <label className="label">幅 (mm)</label>
+                                <NumberField min={MIN_ENTRANCE_MM} step={10}
+                                    value={getEntranceSizeMm(selectedEntrance).width}
+                                    onCommit={(n) => updateEntranceSizeMm(
+                                        selectedEntrance, n, getEntranceSizeMm(selectedEntrance).height)}
+                                    className="field w-full" />
+                            </div>
+                            <div>
+                                <label className="label">高さ (mm)</label>
+                                <NumberField min={MIN_ENTRANCE_MM} step={10}
+                                    value={getEntranceSizeMm(selectedEntrance).height}
+                                    onCommit={(n) => updateEntranceSizeMm(
+                                        selectedEntrance, getEntranceSizeMm(selectedEntrance).width, n)}
+                                    className="field w-full" />
+                            </div>
+                        </div>
+
+                        <div>
+                            <label className="label">
+                                文字サイズ (px)
+                                <span className="hint ml-1">
+                                    文字が枠に収まらないときに小さくします
+                                </span>
+                            </label>
+                            <div className="flex items-center gap-2">
+                                <NumberField min={4} max={200} step={1}
+                                    value={Math.round(resolveEntranceFontSize(
+                                        selectedEntrance, selectedEntrance.height * GRID_SIZE))}
+                                    onCommit={(n) => handleEntranceChange(
+                                        { ...selectedEntrance, fontSize: clampFontSize(n) },
+                                        { coalesceKey: `entrance-font-${selectedEntrance.id}` })}
+                                    className="field field-sm w-20" />
+                                {selectedEntrance.fontSize !== undefined && (
+                                    <button
+                                        onClick={() => {
+                                            const next = { ...selectedEntrance };
+                                            delete next.fontSize;
+                                            handleEntranceChange(next);
+                                        }}
+                                        title="枠の大きさに合わせる（自動）"
+                                        className="link">自動に戻す</button>
+                                )}
+                            </div>
+                        </div>
+
+                        <ColorField
+                            label="色（枠線・矢印・文字）"
+                            value={resolveEntranceColor(selectedEntrance)}
+                            onChange={(color) => handleEntranceChange(
+                                { ...selectedEntrance, color },
+                                { coalesceKey: `entrance-color-${selectedEntrance.id}` })}
+                            onReset={selectedEntrance.color && selectedEntrance.color !== DEFAULT_ENTRANCE_COLOR
+                                ? () => handleEntranceChange({ ...selectedEntrance, color: DEFAULT_ENTRANCE_COLOR })
+                                : undefined}
+                        />
+
+                        <div className="flex items-center gap-2">
+                            <button
+                                onClick={() => handleEntranceChange({
+                                    ...selectedEntrance,
+                                    rotation: (((selectedEntrance.rotation ?? 0) + 90) % 360),
+                                })}
+                                className="btn btn-line flex-1">
+                                <RotateCw size={16} />90°回転（{selectedEntrance.rotation ?? 0}°）
+                            </button>
+                            <label className="check shrink-0">
+                                <input type="checkbox" checked={selectedEntrance.showArrow !== false}
+                                    onChange={(e) => handleEntranceChange(
+                                        { ...selectedEntrance, showArrow: e.target.checked })}
+                                    />
+                                矢印
+                            </label>
+                        </div>
+
+                        <button
+                            onClick={() => handleEntranceChange({
+                                ...selectedEntrance,
+                                width:  Math.max(1, Math.round(selectedEntrance.width)),
+                                height: Math.max(1, Math.round(selectedEntrance.height)),
+                            })}
+                            className="btn btn-line w-full">
+                            マス目に合わせる
+                        </button>
+
+                        <button
+                            onClick={() => {
+                                onEntrancesChange(entrances.filter(en => en.id !== selectedEntrance.id));
+                                setSelectedEntranceId(null);
+                            }}
+                            className="btn btn-danger w-full">
+                            <Trash2 size={16} />削除
+                        </button>
+
+                        <p className="hint">
+                            {formatGrid(selectedEntrance.width)}×{formatGrid(selectedEntrance.height)}マス
+                            （1マス {dims.gridUnitMm}mm）。矢印は会場へ入る向きを表します。
+                        </p>
+                    </div>
+                </div>
+            )}
+
+                    {panelKind === 'underlay' && (
+                        <div className="p-4">
+                            <PanelHeader title="会場図の下絵" onClose={isUnderlayOpen ? () => setIsUnderlayOpen(false) : undefined} />
+                            <p className="hint mb-3">
+                                会場の図面や写真を下に敷いて、上からなぞれます。書かれた寸法や壁・柱は、AIが読み取って置くこともできます。
+                            </p>
+                            <label className={`btn w-full ${bgImage ? 'btn-line' : 'btn-primary'}`}>
+                                <input type="file" accept="image/*" className="hidden" onChange={handleBgUpload} />
+                                <ImagePlus size={17} />{bgImage ? '別の画像に替える' : '会場図の画像を選ぶ'}
+                            </label>
+                            {bgImage && (
+                                <div className="mt-3 space-y-3">
+                                    <button type="button" disabled={isReadingDims} onClick={() => setImportDialog(true)}
+                                        className="btn btn-primary w-full">
+                                        <ScanLine size={17} />{isReadingDims ? '読み取っています…' : '寸法・壁・柱をAIで読み取る'}
+                                    </button>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <button type="button" aria-pressed={isBgEditing}
+                                            onClick={() => {
+                                                setIsBgEditing(v => !v);
+                                                if (!isBgEditing) { setActiveTool('none'); setIsCalibrating(false); setIsUnderlayOpen(false); }
+                                            }}
+                                            className={`btn btn-line ${isBgEditing ? 'border-tape! bg-tape-wash! text-tape-deep!' : ''}`}>
+                                            <Move size={16} />{isBgEditing ? '調整を終える' : '位置を調整'}
+                                        </button>
+                                        <button type="button" aria-pressed={isCalibrating}
+                                            onClick={() => {
+                                                setIsCalibrating(v => !v);
+                                                if (!isCalibrating) { setActiveTool('none'); setIsBgEditing(false); setCalibrationPoints([]); setIsUnderlayOpen(false); }
+                                            }}
+                                            className={`btn btn-line ${isCalibrating ? 'border-tape! bg-tape-wash! text-tape-deep!' : ''}`}>
+                                            <Ruler size={16} />{isCalibrating ? 'やめる' : '縮尺合わせ'}
+                                        </button>
+                                    </div>
+                                    <div className="flex items-center gap-3">
+                                        <label htmlFor="bg-opacity" className="shrink-0 text-[13px]">濃さ</label>
+                                        <input id="bg-opacity" type="range" min="0.1" max="1" step="0.1" value={bgConfig.opacity}
+                                            onChange={(e) => setBgConfig({ ...bgConfig, opacity: parseFloat(e.target.value) })}
+                                            className="min-w-0 flex-1" />
+                                    </div>
+                                    <div className="flex justify-between border-t border-line pt-2">
+                                        <button type="button" className="btn btn-quiet" onClick={() => setIsBgVisible(v => !v)}>
+                                            {isBgVisible ? <EyeOff size={16} /> : <Eye size={16} />}{isBgVisible ? '下絵を隠す' : '下絵を表示'}
+                                        </button>
+                                        <button type="button" className="btn btn-danger"
+                                            onClick={() => {
+                                                if (window.confirm('下絵を削除しますか？')) { setBgImage(null); setIsBgEditing(false); }
+                                            }}>
+                                            <Trash2 size={16} />削除
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                            <p className="hint mt-4 border-t border-line pt-3 max-lg:hidden">
+                                壁や柱は、左の道具を選んで図面をなぞると置けます。置いたものは「選ぶ」で選ぶと、大きさを変えられます。
+                            </p>
+                        </div>
+                    )}
+                </aside>
             </div>
+
+            {/* ── 会場図面の読み取りダイアログ ───────────────────────────── */}
+            {importDialog && bgImage && (
+                <Dialog title="会場図をAIで読み取る" width="sm:max-w-md" onClose={() => setImportDialog(false)}
+                    description="図面に書かれた寸法から縮尺と会場の広さを合わせ、壁や柱を会場に置きます。"
+                    footer={(
+                        <div className="flex gap-2">
+                            <button type="button" onClick={runVenueImport} disabled={!importScale && !importObstacles}
+                                className="btn btn-primary flex-1">読み取る</button>
+                            <button type="button" onClick={() => setImportDialog(false)} className="btn btn-line">あとで</button>
+                        </div>
+                    )}>
+                    <div className="space-y-4">
+                        <div className="space-y-2">
+                            <label className="check">
+                                <input type="checkbox" checked={importScale} onChange={e => setImportScale(e.target.checked)} />
+                                寸法を読んで縮尺と会場の広さを合わせる
+                            </label>
+                            <label className="check">
+                                <input type="checkbox" checked={importObstacles} onChange={e => setImportObstacles(e.target.checked)} />
+                                壁・柱・使わない場所を読み取って置く
+                            </label>
+                        </div>
+                        <label className="block">
+                            <span className="label">AIへの補足（任意）</span>
+                            <textarea value={importNote} onChange={e => setImportNote(e.target.value)} rows={3}
+                                placeholder="例: 寸法の単位はcm。横幅は18m。右上の倉庫と舞台は使わない。下側が入口"
+                                className="field w-full" />
+                        </label>
+                        <div className="flex items-center justify-between gap-3">
+                            <span className="text-[13px]">壁・柱の読み取りに使うAI</span>
+                            <Segmented label="使うAI" value={aiProvider} onChange={setAiProvider}
+                                options={[{ value: 'gemini', label: 'Gemini' }, { value: 'groq', label: 'Groq' }]} />
+                        </div>
+                        <p className="hint">あとで読み取るときは、「会場編集」の下絵の欄から開けます。</p>
+                    </div>
+                </Dialog>
+            )}
         </div>
     );
 }

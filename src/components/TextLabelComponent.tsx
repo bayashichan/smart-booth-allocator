@@ -64,7 +64,7 @@ export default function TextLabelComponent({
             fontSize:    `${data.fontSize * stageScale}px`,
             color:       data.color,
             background:  'rgba(255,255,255,0.95)',
-            border:      '2px solid #3b82f6',
+            border:      '2px solid #00794f',
             borderRadius:'4px',
             padding:     '4px',
             lineHeight:  '1.2',

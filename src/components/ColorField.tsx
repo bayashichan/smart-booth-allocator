@@ -9,7 +9,7 @@ interface ColorFieldProps {
     onChange: (hex: string) => void;
     /** 欄の上に出す見出し。省略すると見出しなし */
     label?: string;
-    /** ↩ ボタンを出す。押すと既定に戻す */
+    /** 「戻す」を出す。押すと既定に戻す */
     onReset?: () => void;
     title?: string;
     className?: string;
@@ -32,14 +32,13 @@ export default function ColorField({ value, onChange, label, onReset, title, cla
 
     return (
         <div className={className}>
-            {label && <span className="text-[10px] text-gray-500 block mb-0.5">{label}</span>}
-            <div className="flex items-center gap-1">
-                <input type="color" value={toSwatchValue(value)} title={title ?? label}
-                    onChange={(e) => onChange(e.target.value)}
-                    className="w-7 h-7 shrink-0 rounded border border-gray-200 cursor-pointer p-0" />
-                <div className="flex items-center flex-1 min-w-0 border border-gray-200 rounded bg-white px-1">
-                    <span className="text-[10px] text-gray-400 shrink-0">#</span>
-                    <input type="text" value={draft} placeholder="ffffff"
+            {label && <span className="label mb-1!">{label}</span>}
+            <div className="flex items-center gap-1.5">
+                <div className="field field-sm flex min-w-0 flex-1 items-center gap-1 py-0! pl-1! focus-within:outline-2 focus-within:outline-tape">
+                    <input type="color" value={toSwatchValue(value)} title={title ?? label} aria-label={`${label ?? '色'}を選ぶ`}
+                        onChange={(e) => onChange(e.target.value)}
+                        className="h-6 w-6 shrink-0 cursor-pointer rounded border-0 bg-transparent p-0" />
+                    <input type="text" value={draft} placeholder="ffffff" aria-label={`${label ?? '色'}のカラーコード`}
                         maxLength={9} spellCheck={false} autoComplete="off"
                         onChange={(e) => {
                             setDraft(e.target.value.replace(/^#/, ''));
@@ -48,11 +47,10 @@ export default function ColorField({ value, onChange, label, onReset, title, cla
                         }}
                         // 打ちかけの不正な値は、欄を離れたら現在の色に戻す
                         onBlur={() => setDraft(value.replace(/^#/, ''))}
-                        className="w-full min-w-0 px-0.5 py-1 text-[11px] text-gray-900 bg-transparent outline-none" />
+                        className="w-full min-w-0 bg-transparent py-1 text-[13px] outline-none" />
                 </div>
                 {onReset && (
-                    <button onClick={onReset} title="既定に戻す"
-                        className="text-[11px] text-gray-400 active:text-gray-700 shrink-0 px-0.5">↩</button>
+                    <button type="button" onClick={onReset} title="既定に戻す" className="link shrink-0">戻す</button>
                 )}
             </div>
         </div>
