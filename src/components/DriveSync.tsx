@@ -20,6 +20,7 @@ import {
     type DriveSettings,
     type DriveFileMeta,
 } from '@/utils/googleDrive';
+import { Folder, FolderOpen, Link2 } from 'lucide-react';
 
 export type DriveStatus = 'off' | 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'needs-auth' | 'conflict';
 
@@ -293,16 +294,16 @@ export function DriveStatusBadge({ drive }: { drive: DriveSync }) {
     if (!drive.configured || drive.status === 'off') return null;
     const map: Record<DriveStatus, { text: string; cls: string }> = {
         off:          { text: '', cls: '' },
-        idle:         { text: '☁ ドライブ', cls: 'text-gray-500' },
-        pending:      { text: '☁ 変更あり', cls: 'text-gray-500' },
-        saving:       { text: '☁ 保存中…', cls: 'text-blue-600' },
-        saved:        { text: `☁ 保存済み ${drive.lastSavedAt}`, cls: 'text-green-700' },
-        error:        { text: '☁ 保存エラー', cls: 'text-red-600' },
-        'needs-auth': { text: '☁ 要再接続', cls: 'text-amber-600' },
-        conflict:     { text: '☁ 競合あり', cls: 'text-red-600' },
+        idle:         { text: 'ドライブに接続中', cls: 'text-sub' },
+        pending:      { text: '未保存の変更あり', cls: 'text-sub' },
+        saving:       { text: 'ドライブに保存中…', cls: 'text-sub' },
+        saved:        { text: `ドライブに保存済み ${drive.lastSavedAt}`, cls: 'text-sub' },
+        error:        { text: 'ドライブの保存に失敗', cls: 'text-danger' },
+        'needs-auth': { text: 'ドライブに再接続が必要', cls: 'text-warn' },
+        conflict:     { text: 'ドライブで競合あり', cls: 'text-danger' },
     };
     const m = map[drive.status];
-    return <span className={`shrink-0 text-[10px] sm:text-xs font-medium whitespace-nowrap ${m.cls}`}>{m.text}</span>;
+    return <span className={`shrink-0 whitespace-nowrap text-xs ${m.cls}`}>{m.text}</span>;
 }
 
 /** 自動保存が止まっているとき・他の人と競合したときの帯 */
@@ -311,40 +312,35 @@ export function DriveBanner({ drive }: { drive: DriveSync }) {
     if (drive.status === 'conflict' && drive.conflict) {
         const who = drive.conflict.lastModifyingUser?.me ? '別の端末' : (drive.conflict.lastModifyingUser?.displayName ? `${drive.conflict.lastModifyingUser.displayName}さん` : '他の人');
         return (
-            <div className="text-xs bg-red-50 border border-red-200 text-red-800 rounded-lg px-2 py-1.5 flex flex-wrap items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 bg-danger-wash px-3 py-2 text-[13px] text-danger">
                 <span className="flex-1 min-w-[12rem]">{who}がドライブのファイルを更新しました。どちらを残しますか？（自動保存は止めています）</span>
-                <button onClick={() => drive.resolveConflict('theirs')} className="h-8 px-2 rounded bg-white border border-red-300 font-bold">相手の変更を読み込む</button>
-                <button onClick={() => drive.resolveConflict('mine')} className="h-8 px-2 rounded bg-red-600 text-white font-bold">自分の内容で上書き</button>
+                <button onClick={() => drive.resolveConflict('theirs')} className="btn btn-line">相手の変更を読み込む</button>
+                <button onClick={() => drive.resolveConflict('mine')} className="btn btn-line text-danger!">自分の内容で上書き</button>
             </div>
         );
     }
     if (drive.status === 'needs-auth') {
         return (
-            <div className="text-xs bg-amber-50 border border-amber-200 text-amber-900 rounded-lg px-2 py-1.5 flex flex-wrap items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 bg-warn-wash px-3 py-2 text-[13px] text-warn">
                 <span className="flex-1 min-w-[12rem]">Google ドライブへの自動保存が止まっています（サインインの有効期限切れなど）。</span>
-                <button onClick={drive.connect} className="h-8 px-3 rounded bg-amber-600 text-white font-bold">つなぎ直す</button>
+                <button onClick={drive.connect} className="btn btn-line">つなぎ直す</button>
             </div>
         );
     }
     return null;
 }
 
-/** 「⚙ 会場・データ」パネルの中の設定欄 */
-export function DrivePanel({ drive, title }: { drive: DriveSync; title: string }) {
-    const [draftTitle, setDraftTitle] = useState(title);
-    // 外から名前が変わったら（ドライブから開いたときなど）入力欄も合わせる
-    const [prevTitle, setPrevTitle] = useState(title);
-    if (title !== prevTitle) { setPrevTitle(title); setDraftTitle(title); }
-
+/** 「会場・データ」パネルの中の設定欄 */
+export function DrivePanel({ drive }: { drive: DriveSync }) {
     if (!drive.configured) {
         return (
-            <div className="text-[11px] text-gray-500 space-y-1">
+            <div className="hint">
                 <p>Google ドライブ連携は、まだ有効になっていません。</p>
                 <p>
                     管理者が Google Cloud で OAuth クライアントを作り、ホスティングの環境変数に
-                    <code className="bg-gray-100 px-1 rounded mx-0.5">NEXT_PUBLIC_GOOGLE_CLIENT_ID</code>
-                    <code className="bg-gray-100 px-1 rounded mx-0.5">NEXT_PUBLIC_GOOGLE_API_KEY</code>
-                    <code className="bg-gray-100 px-1 rounded mx-0.5">NEXT_PUBLIC_GOOGLE_APP_ID</code>
+                    <code className="mx-0.5 rounded bg-wash px-1 break-all">NEXT_PUBLIC_GOOGLE_CLIENT_ID</code>
+                    <code className="mx-0.5 rounded bg-wash px-1 break-all">NEXT_PUBLIC_GOOGLE_API_KEY</code>
+                    <code className="mx-0.5 rounded bg-wash px-1 break-all">NEXT_PUBLIC_GOOGLE_APP_ID</code>
                     を設定すると使えます（README 参照）。
                 </p>
             </div>
@@ -352,67 +348,57 @@ export function DrivePanel({ drive, title }: { drive: DriveSync; title: string }
     }
 
     const s = drive.settings;
-    const btn = 'h-10 px-3 rounded text-sm font-bold shrink-0';
     return (
-        <div className="space-y-2">
+        <div className="space-y-3">
             {!drive.connected ? (
-                <button onClick={drive.connect} className={`${btn} bg-white border border-gray-300 text-gray-800 active:bg-gray-100 flex items-center gap-2`}>
-                    <span className="text-base">🟢</span> Google でつなぐ
+                <button onClick={drive.connect} className="btn btn-line">
+                    <Link2 size={16} />Google でつなぐ
                 </button>
             ) : (
                 <div className="flex flex-wrap gap-2">
-                    <button onClick={drive.chooseFolder} className={`${btn} bg-blue-600 text-white active:bg-blue-700`}>
-                        📁 {s.folderId ? '保存先フォルダを変える' : '保存先フォルダを選ぶ'}
+                    <button onClick={drive.chooseFolder} className={`btn ${s.folderId ? 'btn-line' : 'btn-primary'}`}>
+                        <Folder size={16} />{s.folderId ? '保存先フォルダを変える' : '保存先フォルダを選ぶ'}
                     </button>
-                    <button onClick={drive.openFromDrive} className={`${btn} border border-gray-300 text-gray-700 active:bg-gray-100`}>
-                        📂 ドライブから開く
+                    <button onClick={drive.openFromDrive} className="btn btn-line">
+                        <FolderOpen size={16} />ドライブから開く
                     </button>
                     {s.folderId && (
-                        <button onClick={drive.saveAsNew} className={`${btn} border border-gray-300 text-gray-700 active:bg-gray-100`}>
-                            ＋ 別ファイルとして保存
+                        <button onClick={drive.saveAsNew} className="btn btn-line">
+                            別ファイルとして保存
                         </button>
                     )}
-                    <button onClick={drive.disconnect} className="h-10 px-2 text-xs text-gray-500 underline">切断</button>
+                    <button onClick={drive.disconnect} className="btn btn-quiet text-sub!">切断</button>
                 </div>
             )}
 
-            <div className="text-xs text-gray-700 space-y-1">
+            <div className="space-y-1 text-[13px]">
                 <p>保存先フォルダ: <b>{s.folderName ?? (s.fileId ? '（共有されたファイル）' : '未設定')}</b></p>
                 <p>
                     ファイル: <b>{s.fileName ?? '（最初の保存で作成）'}</b>
                     {drive.webViewLink && (
-                        <a href={drive.webViewLink} target="_blank" rel="noreferrer" className="ml-2 text-blue-600 underline">ドライブで開く</a>
+                        <a href={drive.webViewLink} target="_blank" rel="noreferrer" className="link ml-2">ドライブで開く</a>
                     )}
                 </p>
             </div>
 
-            <label className="flex items-center gap-2 text-xs text-gray-600">
-                名前
-                <input type="text" value={draftTitle} placeholder="例: 2027春 癒しフェス"
-                    onChange={e => setDraftTitle(e.target.value)}
-                    onBlur={() => { if (draftTitle !== title) drive.rename(draftTitle); }}
-                    onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
-                    className="flex-1 min-w-0 border border-gray-300 rounded px-2 py-1.5 text-sm text-gray-900 bg-white" />
-            </label>
-
             <div className="flex flex-wrap items-center gap-3">
-                <label className="flex items-center gap-2 text-xs text-gray-700">
-                    <input type="checkbox" className="w-4 h-4" checked={s.autosave} onChange={e => drive.setAutosave(e.target.checked)} />
+                <label className="check">
+                    <input type="checkbox" checked={s.autosave} onChange={e => drive.setAutosave(e.target.checked)} />
                     変更を自動でドライブに保存
                 </label>
                 {drive.connected && (s.fileId || s.folderId) && (
-                    <button onClick={drive.saveNow} className="h-8 px-3 rounded border border-gray-300 text-xs text-gray-700 active:bg-gray-100">今すぐ保存</button>
+                    <button onClick={drive.saveNow} className="btn btn-line">今すぐ保存</button>
                 )}
                 <DriveStatusBadge drive={drive} />
             </div>
-            {drive.error && <p className="text-[11px] text-red-600">{drive.error}</p>}
+            {drive.error && <p className="text-xs text-danger">{drive.error}</p>}
 
-            <details className="text-[11px] text-gray-500">
-                <summary className="cursor-pointer text-gray-600">スタッフと共有するには</summary>
+            <details className="hint">
+                <summary className="font-medium text-ink">スタッフと共有するには</summary>
                 <ol className="list-decimal pl-4 mt-1 space-y-0.5">
                     <li>ここで保存先フォルダを選ぶ（ファイルが自動で作られます）</li>
                     <li>Google ドライブでそのフォルダを右クリック →「共有」→ スタッフを「編集者」で追加</li>
-                    <li>スタッフはこのアプリで「Google でつなぐ」→「📂 ドライブから開く」→「共有アイテム」からファイルを選ぶ</li>
+                    <li>スタッフはこのアプリで「Google でつなぐ」→「ドライブから開く」→「共有アイテム」からファイルを選ぶ</li>
                     <li>以後はスタッフの変更も同じファイルに自動保存されます。同時に編集してぶつかったときは、どちらを残すか確認が出ます</li>
                 </ol>
             </details>

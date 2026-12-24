@@ -3,6 +3,8 @@
 import React, { useMemo, useState } from 'react';
 import { Booth, DimensionSettings, Entrance, Obstacle, Outlet } from '@/types/layout';
 import NumberField from './NumberField';
+import { Dialog, Segmented } from './ui';
+import { ImagePlus } from 'lucide-react';
 import {
     groupSeatTypes,
     defaultPlacement,
@@ -57,6 +59,10 @@ export default function LayoutWizard({
     const [assign, setAssign] = useState<AssignOptions>(initial?.assign ?? DEFAULT_ASSIGN_OPTIONS);
     const [autoAssign, setAutoAssign] = useState(initial?.autoAssign ?? true);
     const [instruction, setInstruction] = useState('');
+    /** 作り方。設定の数字から / 言葉で / 手書きメモから */
+    const [method, setMethod] = useState<'settings' | 'words' | 'sketch'>('settings');
+    /** 言葉で頼むとき、AI に何をしてもらうか */
+    const [wordsTask, setWordsTask] = useState<'propose' | 'sketch' | 'free'>('propose');
     const [aiBusy, setAiBusy] = useState<'' | 'propose' | 'free' | 'sketch'>('');
     const [sketch, setSketch] = useState<string | null>(null);
 
@@ -83,7 +89,7 @@ export default function LayoutWizard({
     const askSketch = async () => {
         setAiBusy('sketch'); setAiError(''); setAiMessage('');
         try {
-            await onSketch(sketch, instruction, settings());
+            await onSketch(method === 'sketch' ? sketch : null, instruction, settings());
         } catch (e) {
             setAiError(e instanceof Error ? e.message : 'メモからの配置に失敗しました');
         } finally {
@@ -144,7 +150,8 @@ export default function LayoutWizard({
                 }));
             }
             if (p.assign) setAssign(a => ({ ...a, ...p.assign }));
-            setAiMessage(p.explanation || '設定を提案しました。内容を確認して「この設定で配置をつくる」を押してください。');
+            setAiMessage(p.explanation || '設定を提案しました。内容を確かめて「この設定でつくる」を押してください。');
+            setMethod('settings');
         } catch (e) {
             setAiError(e instanceof Error ? e.message : 'AIの提案に失敗しました');
         } finally {
@@ -164,194 +171,205 @@ export default function LayoutWizard({
         }
     };
 
-    const num = 'w-20 border border-gray-300 rounded px-2 py-1.5 text-sm text-right text-gray-900 bg-white';
+    const runWords = () => {
+        if (wordsTask === 'propose') askAi();
+        else if (wordsTask === 'free') askAiFree();
+        else askSketch();
+    };
+
+    const busyLabel = { propose: 'AIが考えています…', free: 'AIが並べています…', sketch: 'AIが読み取っています…' };
+    const noExhibitors = exhibitorCount === 0;
+
+    const primary = {
+        settings: { label: 'この設定でつくる', run: () => onCreate(settings()), disabled: groups.length === 0 },
+        words: {
+            label: { propose: '設定を提案してもらう', sketch: '言葉の形で空席をつくる', free: 'AIに並べてもらう' }[wordsTask],
+            run: runWords,
+            disabled: noExhibitors || (wordsTask !== 'free' && !instruction.trim()),
+        },
+        sketch: { label: 'メモの形で空席をつくる', run: askSketch, disabled: noExhibitors || !sketch },
+    }[method];
+
+    const numbers: { label: string; value: number; min: number; max: number; step: number; set: (n: number) => Partial<TemplateOptions> }[] = [
+        { label: '島の横（卓）', value: template.islandCols, min: 1, max: 10, step: 1, set: n => ({ islandCols: Math.max(1, Math.min(10, Math.round(n))) }) },
+        { label: '島の縦（卓）', value: template.islandRows, min: 0, max: 10, step: 1, set: n => ({ islandRows: Math.max(0, Math.min(10, Math.round(n))) }) },
+        { label: '予備の空席（席/タイプ）', value: template.spare, min: 0, max: 20, step: 1, set: n => ({ spare: Math.max(0, Math.round(n)) }) },
+        { label: '通路の幅（mm）', value: template.aisleMm, min: 600, max: 6000, step: 100, set: n => ({ aisleMm: Math.max(600, Math.round(n)) }) },
+        { label: '壁との間（mm）', value: template.wallGapMm, min: 0, max: 3000, step: 100, set: n => ({ wallGapMm: Math.max(0, Math.round(n)) }) },
+        { label: '島の内側（mm）', value: template.innerMinMm, min: 600, max: 5000, step: 100, set: n => ({ innerMinMm: Math.max(600, Math.round(n)) }) },
+    ];
 
     return (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 sm:p-4">
-            <div className="bg-white w-full sm:max-w-xl rounded-t-2xl sm:rounded-xl shadow-2xl flex flex-col max-h-[92dvh]">
-                <div className="px-4 py-3 border-b border-gray-200 shrink-0 flex items-start gap-2">
-                    <div className="flex-1 min-w-0">
-                        <h3 className="text-base font-bold text-gray-800">配置をつくる</h3>
-                        <p className="text-xs text-gray-500 mt-0.5">
-                            出展者 {exhibitorCount}件の席タイプと数から、空席の枠（ロの字の島＋壁沿い）を作ります。
-                            誰をどこに置くかは、あとから席をタップして決められます。
-                        </p>
+        <Dialog title="配置をつくる" width="sm:max-w-xl" onClose={onClose}
+            description={noExhibitors ? undefined : `出展者${exhibitorCount}件の席タイプと数に合わせて、空席を並べます。`}
+            footer={(
+                <div className="space-y-2">
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                        <button type="button" onClick={primary.run} disabled={primary.disabled || !!aiBusy} className="btn btn-primary min-h-11 flex-1">
+                            {aiBusy ? busyLabel[aiBusy] : primary.label}
+                        </button>
+                        {method === 'settings' && emptySlots > 0 && waiting > 0 && (
+                            <button type="button" onClick={() => onAssignOnly(settings())} className="btn btn-line min-h-11">
+                                いまの空席に{waiting}人を割り当てるだけ
+                            </button>
+                        )}
                     </div>
-                    <button onClick={onClose} className="w-9 h-9 shrink-0 text-gray-400 active:text-gray-700" aria-label="閉じる">✕</button>
+                    {!(method === 'words' && wordsTask === 'propose') && (
+                        <p className="hint">いまの配置は置き換わります。「元に戻す」で戻せます。</p>
+                    )}
                 </div>
+            )}>
+            <div className="space-y-6">
+                {noExhibitors && (
+                    <p className="rounded-md bg-warn-wash px-3 py-2 text-[13px] text-warn">
+                        出展者がまだいません。先に「会場・データ」からシートを読み込んでください。
+                    </p>
+                )}
 
-                <div className="px-4 py-3 overflow-y-auto space-y-4">
-                    {/* ── AIへの指示 ── */}
-                    <section className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-2">
-                        <p className="text-xs font-bold text-indigo-800">✨ AIに言葉で指示する</p>
-                        <textarea value={instruction} onChange={e => setInstruction(e.target.value)} rows={3}
-                            placeholder="例: ロの字の島を4つ。ボディケアは壁沿い、電源が必要な人はコンセントの近くに。通路は1.8m"
-                            className="w-full border border-indigo-200 rounded px-3 py-2 text-sm text-gray-900 bg-white" />
-                        <div className="flex flex-wrap gap-1">
-                            {EXAMPLES.map(ex => (
-                                <button key={ex} onClick={() => setInstruction(ex)}
-                                    className="text-[10px] px-2 py-1 rounded-full border border-indigo-200 bg-white text-indigo-700 active:bg-indigo-50 text-left">
-                                    {ex}
-                                </button>
-                            ))}
-                        </div>
-                        <div className="flex flex-col sm:flex-row gap-2">
-                            <button onClick={askAi} disabled={!instruction.trim() || !!aiBusy || groups.length === 0}
-                                className="flex-1 h-10 rounded-lg bg-gradient-to-r from-indigo-500 to-pink-500 text-white text-sm font-bold disabled:opacity-50">
-                                {aiBusy === 'propose' ? 'AIが考えています…' : 'AIに設定を提案してもらう'}
-                            </button>
-                            <button onClick={askAiFree} disabled={!!aiBusy || exhibitorCount === 0}
-                                title="テンプレートを使わず、AIが1件ずつ位置を決めます（重なりは自動で直します）"
-                                className="h-10 px-3 rounded-lg border border-indigo-300 text-indigo-700 text-xs font-bold disabled:opacity-50 bg-white">
-                                {aiBusy === 'free' ? '配置中…' : 'AIに自由に並べてもらう'}
-                            </button>
-                        </div>
-                        {/* メモ・ラフ図 */}
-                        <div className="rounded border border-dashed border-indigo-300 bg-white p-2 space-y-2">
-                            <p className="text-[11px] font-semibold text-indigo-800">📝 手書きメモ・ラフ図から並べ方を読み取る</p>
-                            <div className="flex items-center gap-2">
-                                {sketch ? (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img src={sketch} alt="読み込んだメモ" className="w-16 h-16 object-contain border rounded bg-gray-50 shrink-0" />
-                                ) : (
-                                    <div className="w-16 h-16 border rounded bg-gray-50 shrink-0 flex items-center justify-center text-[10px] text-gray-400">未選択</div>
-                                )}
-                                <div className="flex-1 min-w-0 flex flex-col gap-1">
-                                    <label className="h-9 px-3 rounded-lg border border-indigo-300 text-indigo-700 text-xs font-bold bg-white flex items-center justify-center cursor-pointer active:bg-indigo-50">
-                                        <input type="file" accept="image/*" className="hidden"
-                                            onChange={e => { const f = e.target.files?.[0]; if (f) loadSketch(f); e.target.value = ''; }} />
-                                        {sketch ? 'メモを選び直す' : 'メモの画像を選ぶ（写真でもOK）'}
-                                    </label>
-                                    {sketch && (
-                                        <button onClick={() => setSketch(null)} className="text-[10px] text-gray-500 underline self-start">メモを外す</button>
-                                    )}
-                                </div>
-                            </div>
-                            <button onClick={askSketch} disabled={(!sketch && !instruction.trim()) || !!aiBusy || exhibitorCount === 0}
-                                className="w-full h-10 rounded-lg bg-indigo-600 text-white text-sm font-bold disabled:opacity-50">
-                                {aiBusy === 'sketch' ? 'メモを読み取っています…' : sketch ? 'メモの形で空席をつくる' : '指示の形で空席をつくる'}
-                            </button>
-                            <p className="text-[10px] text-gray-500">
-                                上の指示欄に「島は横長に」「入口側は空ける」などの補足も書けます。席の数はシートに合わせ、重なりやはみ出しはアプリが直します。下の「自動で割り当てる」がオンなら、そのまま出展者も入れます。
-                            </p>
-                        </div>
-                        {aiMessage && <p className="text-xs text-indigo-900 whitespace-pre-wrap bg-white rounded p-2 border border-indigo-100">{aiMessage}</p>}
-                        {aiError && <p className="text-xs text-red-600">{aiError}</p>}
-                        <p className="text-[10px] text-gray-500">
-                            会場図の画像は「会場編集 → 下絵読込」で読み込むと、寸法と柱・壁をAIが読み取ります。取り込んだ柱や壁は、AIとテンプレートが避けて並べます。
-                        </p>
-                    </section>
+                <Segmented label="作り方" value={method} onChange={v => { setMethod(v); setAiError(''); setAiMessage(''); }}
+                    options={[
+                        { value: 'settings', label: '設定でつくる' },
+                        { value: 'words', label: '言葉で頼む' },
+                        { value: 'sketch', label: '手書きメモから' },
+                    ]} />
 
-                    {/* ── 席タイプ ── */}
+                {aiError && <p role="alert" className="rounded-md bg-danger-wash px-3 py-2 text-[13px] text-danger">{aiError}</p>}
+                {aiMessage && <p role="status" className="whitespace-pre-wrap rounded-md bg-tape-wash px-3 py-2 text-[13px]">{aiMessage}</p>}
+
+                {method === 'sketch' && (
                     <section>
-                        <p className="text-xs font-semibold text-gray-700 mb-1.5">席タイプと置き場所（シートの「ブースサイズ」列から判定）</p>
-                        {groups.length === 0 ? (
-                            <p className="text-xs text-amber-700">出展者がいません。先に「⚙ 会場・データ」からシートを読み込んでください。</p>
-                        ) : (
-                            <div className="border border-gray-200 rounded divide-y divide-gray-100">
-                                {groups.map(g => (
-                                    <div key={g.key} className="flex items-center gap-2 px-2 py-1.5">
-                                        <div className="flex-1 min-w-0">
-                                            <p className="text-sm text-gray-900 truncate">{g.key}</p>
-                                            <p className="text-[10px] text-gray-500">
-                                                {g.count}席・{g.widthMm}×{g.depthMm}mm
-                                                {g.power ? `・⚡${g.power}` : ''}{g.wallPreferred ? `・壁側希望${g.wallPreferred}` : ''}
-                                            </p>
-                                        </div>
-                                        <div className="flex rounded overflow-hidden border border-gray-300 text-xs shrink-0">
-                                            {(['wall', 'island'] as const).map(p => (
-                                                <button key={p}
-                                                    onClick={() => setTemplate(t => ({ ...t, placements: { ...t.placements, [g.key]: p } }))}
-                                                    className={`px-2.5 py-1.5 ${placementOf(g.key) === p ? 'bg-gray-800 text-white' : 'bg-white text-gray-600'}`}>
-                                                    {p === 'wall' ? '壁沿い' : 'ロの字島'}
-                                                </button>
-                                            ))}
-                                        </div>
-                                    </div>
-                                ))}
+                        <label className={`btn btn-line w-full ${sketch ? '' : 'min-h-32! flex-col border-dashed!'}`}>
+                            <input type="file" accept="image/*" className="hidden"
+                                onChange={e => { const f = e.target.files?.[0]; if (f) loadSketch(f); e.target.value = ''; }} />
+                            <ImagePlus size={sketch ? 16 : 24} />
+                            {sketch ? '別の画像に替える' : 'メモやラフ図の写真を選ぶ'}
+                        </label>
+                        {sketch && (
+                            <div className="mt-3">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img src={sketch} alt="読み込んだメモ" className="max-h-56 w-full rounded-md border border-line bg-wash object-contain" />
+                                <button type="button" onClick={() => setSketch(null)} className="link mt-2">メモを外す</button>
+                            </div>
+                        )}
+                        <p className="hint mt-2">席の数はシートに合わせます。重なりやはみ出しはアプリが直します。</p>
+                    </section>
+                )}
+
+                {method !== 'settings' && (
+                    <section>
+                        <label>
+                            <span className="subhead mb-1.5 block">{method === 'sketch' ? '補足（任意）' : 'どう並べたいか'}</span>
+                            <textarea value={instruction} onChange={e => setInstruction(e.target.value)} rows={4}
+                                placeholder={method === 'sketch'
+                                    ? '例: 島は横長に。入口側は空ける'
+                                    : '例: ロの字の島を4つ。ボディケアは壁沿い、電源が必要な人はコンセントの近くに。通路は1.8m'}
+                                className="field block w-full" />
+                        </label>
+                        {method === 'words' && !instruction && (
+                            <div className="mt-2">
+                                <p className="hint">書き方の例（選ぶと入ります）</p>
+                                <ul className="mt-1 divide-y divide-line border-y border-line">
+                                    {EXAMPLES.map(ex => (
+                                        <li key={ex}>
+                                            <button type="button" onClick={() => setInstruction(ex)}
+                                                className="w-full px-1 py-2 text-left text-[13px] hover:bg-wash active:bg-wash">{ex}</button>
+                                        </li>
+                                    ))}
+                                </ul>
                             </div>
                         )}
                     </section>
+                )}
 
-                    {/* ── 形と寸法 ── */}
-                    <section className="space-y-2">
-                        <p className="text-xs font-semibold text-gray-700">島の形と通路</p>
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-gray-600">
-                            <label className="flex items-center gap-1">ロの字 横
-                                <NumberField value={template.islandCols} min={1} max={10} step={1} className={num.replace('w-20', 'w-14')}
-                                    onCommit={n => setTemplate(t => ({ ...t, islandCols: Math.max(1, Math.min(10, Math.round(n))) }))} />卓
+                {method === 'words' && (
+                    <fieldset className="space-y-3">
+                        <legend className="subhead mb-2">AIに頼むこと</legend>
+                        {([
+                            { v: 'propose', label: '設定を提案してもらう', hint: '島の形や通路の幅を決めてもらい、確かめてからつくります。' },
+                            { v: 'sketch', label: '言葉のとおりの形で空席をつくる', hint: '「コの字に」「斜めに2列」など、決まった形にない並べ方のとき。' },
+                            { v: 'free', label: '出展者ごとに自由に並べてもらう', hint: '空席をつくらず、1件ずつ位置を決めます。重なりは自動で直します。' },
+                        ] as const).map(o => (
+                            <label key={o.v} className="check">
+                                <input type="radio" name="words-task" checked={wordsTask === o.v} onChange={() => setWordsTask(o.v)} />
+                                <span>
+                                    <span className="block font-medium">{o.label}</span>
+                                    <span className="hint block">{o.hint}</span>
+                                </span>
                             </label>
-                            <label className="flex items-center gap-1">縦
-                                <NumberField value={template.islandRows} min={0} max={10} step={1} className={num.replace('w-20', 'w-14')}
-                                    onCommit={n => setTemplate(t => ({ ...t, islandRows: Math.max(0, Math.min(10, Math.round(n))) }))} />卓
-                            </label>
-                            <span className="text-[10px] text-gray-400">
-                                1島 ≈ {template.islandCols * 2 + template.islandRows * 2}席（基本卓換算）
-                            </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-gray-600">
-                            <label className="flex items-center gap-1">通路幅
-                                <NumberField value={template.aisleMm} min={600} max={6000} step={100} className={num}
-                                    onCommit={n => setTemplate(t => ({ ...t, aisleMm: Math.max(600, Math.round(n)) }))} />mm
-                            </label>
-                            <label className="flex items-center gap-1">壁との間（椅子）
-                                <NumberField value={template.wallGapMm} min={0} max={3000} step={100} className={num}
-                                    onCommit={n => setTemplate(t => ({ ...t, wallGapMm: Math.max(0, Math.round(n)) }))} />mm
-                            </label>
-                            <label className="flex items-center gap-1">島の内側
-                                <NumberField value={template.innerMinMm} min={600} max={5000} step={100} className={num}
-                                    onCommit={n => setTemplate(t => ({ ...t, innerMinMm: Math.max(600, Math.round(n)) }))} />mm
-                            </label>
-                            <label className="flex items-center gap-1">予備の空席
-                                <NumberField value={template.spare} min={0} max={20} step={1} className={num.replace('w-20', 'w-14')}
-                                    onCommit={n => setTemplate(t => ({ ...t, spare: Math.max(0, Math.round(n)) }))} />席/タイプ
-                            </label>
-                        </div>
-                        <p className="text-[10px] text-gray-400">
-                            会場 {venueCols * dims.gridUnitMm}×{venueRows * dims.gridUnitMm}mm。壁・柱・入口（前の通路も）を避けて並べます。
-                            一般的な通路幅は 1.5〜2m、混雑しそうなら 2.4m 以上がおすすめです。
-                        </p>
+                        ))}
+                    </fieldset>
+                )}
+
+                {method === 'settings' && groups.length > 0 && (
+                    <section>
+                        <h3 className="subhead mb-1.5">席タイプごとの置き場所</h3>
+                        <ul className="divide-y divide-line border-y border-line">
+                            {groups.map(g => (
+                                <li key={g.key} className="flex items-center gap-3 py-2">
+                                    <div className="min-w-0 flex-1">
+                                        <p className="truncate text-sm font-medium">{g.key}<span className="ml-2 tabular-nums">{g.count}席</span></p>
+                                        <p className="hint tabular-nums">
+                                            {[
+                                                `${g.widthMm}×${g.depthMm}mm`,
+                                                g.power ? `電源${g.power}` : '',
+                                                g.wallPreferred ? `壁側希望${g.wallPreferred}` : '',
+                                            ].filter(Boolean).join('、')}
+                                        </p>
+                                    </div>
+                                    <Segmented label={`${g.key}の置き場所`} value={placementOf(g.key)}
+                                        onChange={p => setTemplate(t => ({ ...t, placements: { ...t.placements, [g.key]: p } }))}
+                                        options={[{ value: 'wall', label: '壁沿い' }, { value: 'island', label: 'ロの字の島' }]} />
+                                </li>
+                            ))}
+                        </ul>
                     </section>
+                )}
 
-                    {/* ── 割り当て ── */}
-                    <section className="space-y-1.5">
-                        <label className="flex items-center gap-2 text-xs font-semibold text-gray-700">
-                            <input type="checkbox" className="w-4 h-4" checked={autoAssign} onChange={e => setAutoAssign(e.target.checked)} />
-                            作ったあと、出展者を自動で席に割り当てる
-                        </label>
-                        <div className={`pl-6 space-y-1 ${autoAssign ? '' : 'opacity-50'}`}>
-                            {([
-                                { key: 'powerNearOutlet', label: `電源が必要な人をコンセントの近くに${outlets.length ? '' : '（コンセント未登録）'}` },
-                                { key: 'wallPreference', label: '壁側希望の人を壁沿い席に' },
-                                { key: 'groupByCategory', label: '同じカテゴリを隣り合わせにまとめる' },
-                                { key: 'keepSlotNumber', label: '席番号は配置の番号（A-01, B-01…）にする' },
-                            ] as const).map(o => (
-                                <label key={o.key} className="flex items-center gap-2 text-xs text-gray-700">
-                                    <input type="checkbox" className="w-4 h-4" checked={assign[o.key]}
-                                        onChange={e => setAssign(a => ({ ...a, [o.key]: e.target.checked }))} />
-                                    {o.label}
+                {method === 'settings' && (
+                    <section>
+                        <h3 className="subhead mb-2">島の形と通路</h3>
+                        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                            {numbers.map(f => (
+                                <label key={f.label}>
+                                    <span className="label">{f.label}</span>
+                                    <NumberField value={f.value} min={f.min} max={f.max} step={f.step} className="field w-full"
+                                        onCommit={n => setTemplate(t => ({ ...t, ...f.set(n) }))} />
                                 </label>
                             ))}
                         </div>
+                        <p className="hint mt-2">
+                            1つの島は約{template.islandCols * 2 + template.islandRows * 2}席です。通路は1.5〜2m、混みそうなら2.4m以上が目安です。壁・柱・入口の前は避けて並べます。
+                        </p>
                     </section>
-                </div>
+                )}
 
-                <div className="px-4 py-3 border-t border-gray-200 flex flex-col sm:flex-row gap-2 shrink-0">
-                    <button onClick={() => onCreate(settings())} disabled={groups.length === 0}
-                        className="flex-1 h-11 bg-purple-600 text-white rounded-lg active:bg-purple-700 disabled:bg-gray-300 text-sm font-bold">
-                        この設定で配置をつくる
-                    </button>
-                    {emptySlots > 0 && waiting > 0 && (
-                        <button onClick={() => onAssignOnly(settings())}
-                            className="h-11 px-3 border border-purple-300 text-purple-700 rounded-lg text-xs font-bold">
-                            空席{emptySlots}に未配置{waiting}人を割り当てるだけ
-                        </button>
-                    )}
-                </div>
-                <p className="px-4 pb-3 text-[11px] text-gray-500 shrink-0">
-                    ※ 作り直すと今の配置は置き換わります（「↩ 戻す」で元に戻せます）
-                </p>
+                {!(method === 'words' && wordsTask !== 'sketch') && (
+                    <section>
+                        <label className="check font-semibold">
+                            <input type="checkbox" checked={autoAssign} onChange={e => setAutoAssign(e.target.checked)} />
+                            続けて、出展者を席に割り当てる
+                        </label>
+                        {autoAssign ? (
+                            <div className="mt-2.5 space-y-2 pl-6">
+                                {([
+                                    { key: 'powerNearOutlet', label: `電源が必要な人をコンセントの近くに${outlets.length ? '' : '（コンセントが未登録です）'}` },
+                                    { key: 'wallPreference', label: '壁側希望の人を壁沿いの席に' },
+                                    { key: 'groupByCategory', label: '同じカテゴリを隣どうしに' },
+                                    { key: 'keepSlotNumber', label: '席番号を配置順（A-01、B-01…）に付け直す' },
+                                ] as const).map(o => (
+                                    <label key={o.key} className="check">
+                                        <input type="checkbox" checked={assign[o.key]}
+                                            onChange={e => setAssign(a => ({ ...a, [o.key]: e.target.checked }))} />
+                                        {o.label}
+                                    </label>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="hint mt-1 pl-6">空席だけをつくります。あとから席を選んで、誰を置くか決められます。</p>
+                        )}
+                    </section>
+                )}
             </div>
-        </div>
+        </Dialog>
     );
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Group, Rect, Text } from 'react-konva';
+import { Group, Rect, Text, Line } from 'react-konva';
 import {
     Booth, VendorCategory, DimensionSettings, CategoryColorMap, CategoryColors,
     DrawingMode, DrawingSettings, DEFAULT_DRAWING,
@@ -86,6 +86,29 @@ export const resolveDisplayColors = (
     };
 };
 
+/**
+ * 選択中の印。会場の床で位置を示す「バミリ」のように、四隅へ緑のテープを貼る。
+ * 線の太さは拡大率に関わらず一定にする。
+ */
+function CornerMarks({ x, y, w, h }: { x: number; y: number; w: number; h: number }) {
+    const gap = 5;
+    const len = Math.max(8, Math.min(w, h) * 0.32);
+    const l = x - gap, t = y - gap, r = x + w + gap, b = y + h + gap;
+    return (
+        <>
+            {[
+                [l, t + len, l, t, l + len, t],
+                [r - len, t, r, t, r, t + len],
+                [r, b - len, r, b, r - len, b],
+                [l + len, b, l, b, l, b - len],
+            ].map((points, i) => (
+                <Line key={i} points={points} stroke="#009a64" strokeWidth={3} strokeScaleEnabled={false}
+                    listening={false} perfectDrawEnabled={false} />
+            ))}
+        </>
+    );
+}
+
 export default function BoothUnit({
     data,
     gridPixelSize,
@@ -139,7 +162,7 @@ export default function BoothUnit({
     const textAreaHeight = swapped ? widthPx : shownH;
     const textAreaWidthFixed = Math.max(8, (swapped ? shownH : widthPx) - 8);
 
-    const strokeColor = isSelected ? '#f59e0b' : isColliding ? '#dc2626' : colors.stroke;
+    const strokeColor = isColliding ? '#dc2626' : colors.stroke;
 
     // 案内図: 回転させず、重ならないよう計算済みの長方形に番号を書く
     if (drawingMode === 'customer' && guideRect) {
@@ -161,13 +184,14 @@ export default function BoothUnit({
             >
                 <Rect x={gx} y={gy} width={gw} height={gh}
                     fill={colors.fill} stroke={strokeColor}
-                    strokeWidth={isSelected || isColliding ? 3 : 2}
-                    dash={isColliding && !isSelected ? [6, 3] : data.isEmptySlot ? [5, 4] : undefined}
+                    strokeWidth={isColliding ? 3 : 2}
+                    dash={isColliding ? [6, 3] : data.isEmptySlot ? [5, 4] : undefined}
                     cornerRadius={2} />
                 <Text x={gx + 4} y={gy} width={Math.max(8, gw - 8)} height={gh}
                     text={displayText} fontSize={textSize} fontStyle="bold"
                     align="center" verticalAlign="middle" fill={colors.text}
                     wrap="word" ellipsis listening={false} />
+                {isSelected && <CornerMarks x={gx} y={gy} w={gw} h={gh} />}
             </Group>
         );
     }
@@ -193,8 +217,8 @@ export default function BoothUnit({
                 height={shownH - inset * 2}
                 fill={colors.fill}
                 stroke={strokeColor}
-                strokeWidth={isSelected || isColliding ? 3 : 2}
-                dash={isColliding && !isSelected ? [6, 3] : data.isEmptySlot ? [5, 4] : undefined}
+                strokeWidth={isColliding ? 3 : 2}
+                dash={isColliding ? [6, 3] : data.isEmptySlot ? [5, 4] : undefined}
                 cornerRadius={2}
             />
             <Text
@@ -215,6 +239,7 @@ export default function BoothUnit({
                 wrap="word"
                 listening={false}
             />
+            {isSelected && <CornerMarks x={rectOffset.x} y={rectOffset.y} w={widthPx} h={shownH} />}
         </Group>
     );
 }

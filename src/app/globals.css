@@ -1,26 +1,193 @@
 @import "tailwindcss";
 
+/*
+ * 見た目の基準。
+ * 主役は図面なので、操作まわりは無彩色に近いグレーと白だけにする。
+ * 色を使うのは「養生テープの緑」1色（主ボタン・選択中・現在地）で、
+ * 橙は要対応（未配置・競合）、赤は削除とエラーに限る。
+ */
+@theme {
+  --color-ink: #20272b;
+  --color-sub: #566167;
+  --color-line: #d8dddf;
+  --color-edge: #aab3b7;
+  --color-wash: #f2f4f5;
+  --color-floor: #dfe3e5;
+  --color-tape: #00794f;
+  --color-tape-deep: #005e3d;
+  --color-tape-bright: #12b57c;
+  --color-tape-wash: #e2f3eb;
+  --color-warn: #8f4a00;
+  --color-warn-wash: #fdf0dc;
+  --color-danger: #b42318;
+  --color-danger-wash: #fdecea;
+
+  --font-sans: var(--font-plex), "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif;
+}
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  color-scheme: light;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--color-floor);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+@layer base {
+  button:not(:disabled),
+  select,
+  summary,
+  label:has(input[type="checkbox"], input[type="radio"], input[type="file"]) {
+    cursor: pointer;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"] {
+    accent-color: var(--color-tape);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-tape);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* ── ボタン ── */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+    transition: background-color 0.12s, border-color 0.12s;
+  }
+  .btn:disabled,
+  .btn[aria-disabled="true"] {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .btn-primary { background: var(--color-tape); color: #fff; }
+  .btn-primary:not(:disabled):is(:hover, :active) { background: var(--color-tape-deep); }
+  .btn-line { background: #fff; border-color: var(--color-edge); color: var(--color-ink); }
+  .btn-line:not(:disabled):is(:hover, :active) { background: var(--color-wash); }
+  .btn-quiet { color: var(--color-ink); }
+  .btn-quiet:not(:disabled):is(:hover, :active) { background: var(--color-wash); }
+  .btn-danger { color: var(--color-danger); }
+  .btn-danger:not(:disabled):is(:hover, :active) { background: var(--color-danger-wash); }
+  .btn-icon { width: 40px; padding: 0; flex-shrink: 0; }
+
+  .link {
+    color: var(--color-tape);
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  /* ── 入力 ── */
+  .field {
+    min-height: 38px;
+    padding: 6px 10px;
+    border: 1px solid var(--color-edge);
+    border-radius: 6px;
+    background: #fff;
+    color: var(--color-ink);
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+  }
+  .field::placeholder { color: #7b868b; }
+  .field:focus { outline: 2px solid var(--color-tape); outline-offset: -1px; border-color: transparent; }
+  .field-sm { min-height: 32px; padding: 3px 7px; font-size: 13px; }
+  .field-sm::-webkit-inner-spin-button { display: none; }
+  .field-auto { background: var(--color-wash); color: var(--color-sub); }
+
+  .swatch {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    padding: 2px;
+    border: 1px solid var(--color-edge);
+    border-radius: 6px;
+    background: #fff;
+    cursor: pointer;
+  }
+
+  .label { display: block; margin-bottom: 4px; color: var(--color-sub); font-size: 12px; font-weight: 500; }
+  .check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.5; }
+  .check input { width: 16px; height: 16px; margin-top: 2px; flex-shrink: 0; }
+  .subhead { font-size: 13px; font-weight: 600; color: var(--color-ink); }
+  .hint { font-size: 12px; line-height: 1.6; color: var(--color-sub); }
+
+  /* ── 切り替え（2〜3択） ── */
+  .seg { display: inline-flex; flex-shrink: 0; padding: 2px; border-radius: 7px; background: var(--color-floor); }
+  .seg button {
+    min-height: 30px;
+    padding: 0 10px;
+    border-radius: 5px;
+    color: var(--color-sub);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .seg button[aria-pressed="true"] { background: #fff; color: var(--color-ink); font-weight: 600; box-shadow: 0 1px 2px rgb(32 39 43 / 0.18); }
+
+  /* ── 道具 ── */
+  .tool {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-width: 44px;
+    min-height: 52px;
+    padding: 4px 2px;
+    border-radius: 6px;
+    color: var(--color-ink);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  .tool:not(:disabled):hover { background: var(--color-wash); }
+  .tool[aria-pressed="true"],
+  .tool[aria-pressed="true"]:hover { background: var(--color-tape-wash); color: var(--color-tape-deep); font-weight: 600; }
+
+  /* 画面の切り替えタブ。いまいる方に養生テープを貼る */
+  .tab { position: relative; height: 100%; padding: 0 12px; color: var(--color-sub); font-size: 13px; font-weight: 500; white-space: nowrap; }
+  .tab[aria-selected="true"] { color: var(--color-ink); font-weight: 600; }
+  .tab[aria-selected="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 8px 0;
+    height: 4px;
+    background: var(--color-tape-bright);
+  }
+
+  /* 図面の上に浮かべる小さな部品 */
+  .float { background: #fff; border: 1px solid var(--color-line); border-radius: 8px; box-shadow: 0 2px 6px rgb(32 39 43 / 0.12); }
+}
+
+@media (max-width: 1023px) {
+  /* 16px 未満だと、入力時に端末側で画面が拡大されることがある */
+  .field { font-size: 16px; }
+  .field-sm { font-size: 15px; min-height: 36px; }
+  .tab { padding: 0 8px; }
+  .tab[aria-selected="true"]::after { inset: auto 4px 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
