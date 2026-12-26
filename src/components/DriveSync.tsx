@@ -20,6 +20,7 @@ import {
     type DriveSettings,
     type DriveFileMeta,
 } from '@/utils/googleDrive';
+import { isAdminHosted } from '@/utils/adminHost';
 import { Folder, FolderOpen, Link2 } from 'lucide-react';
 
 export type DriveStatus = 'off' | 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'needs-auth' | 'conflict';
@@ -67,6 +68,8 @@ export function useDriveSync({ buildSaveFile, applyRemote, title, onTitleChange,
     }, []);
 
     useEffect(() => {
+        // 管理画面の中では、保存先は管理画面側に1つだけにする
+        if (isAdminHosted()) return;
         const s = loadDriveSettings();
         settingsRef.current = s;
         setSettings(s);

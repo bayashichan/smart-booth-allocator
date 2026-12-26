@@ -8,7 +8,7 @@ import {
 } from '@/utils/boothGeometry';
 import { distanceToNearestOutlet } from '@/utils/drawing';
 import { naturalCompare } from '@/utils/layoutAlgorithm';
-import { boothZoneFromText } from '@/utils/csvParser';
+import { boothZoneFromText, parseSize } from '@/utils/csvParser';
 
 /**
  * 配置テンプレート。
@@ -62,6 +62,12 @@ export const seatTypeKey = (b: Booth): string =>
     b.boothType
     ?? (b.sizeMm ? `${b.sizeMm.width}×${b.sizeMm.depth}mm` : `${b.size}テーブル`);
 
+/** 席から離れた、未配置の出展者。大きさは座っていた席ではなく、申し込んだものに戻す */
+const toWaiting = (b: Booth): Booth => ({
+    ...b, isPlaced: false, slotZone: undefined, slotType: undefined,
+    ...(b.applicant ? { size: parseSize(b.applicant.boothName), sizeMm: undefined } : {}),
+});
+
 /** 出展者（空席ではないブース）を席タイプごとに数える */
 export const groupSeatTypes = (booths: Booth[], dims: DimensionSettings): SeatTypeGroup[] => {
     const map = new Map<string, SeatTypeGroup>();
@@ -75,9 +81,10 @@ export const groupSeatTypes = (booths: Booth[], dims: DimensionSettings): SeatTy
             if (b.preferences.power) g.power++;
             continue;
         }
-        const { width, depth } = getBoothSizeMm(b, dims);
+        const wanted = toWaiting(b);
+        const { width, depth } = getBoothSizeMm(wanted, dims);
         map.set(key, {
-            key, count: 1, widthMm: width, depthMm: depth, size: b.size, sizeMm: b.sizeMm,
+            key, count: 1, widthMm: width, depthMm: depth, size: wanted.size, sizeMm: wanted.sizeMm,
             wallPreferred: b.preferences.wall ? 1 : 0,
             power: b.preferences.power ? 1 : 0,
         });
@@ -300,7 +307,7 @@ export const generateTemplate = (
     // 出展者は全員未配置に戻す（席番号はテンプレートの番号を使うので外さない）
     const exhibitors = booths
         .filter(b => !b.isEmptySlot)
-        .map(b => ({ ...b, isPlaced: false }));
+        .map(toWaiting);
 
     return {
         booths: [...slots, ...exhibitors],
@@ -312,8 +319,10 @@ export const generateTemplate = (
 };
 
 /** 出展者の中身（位置・大きさ以外）を空席に移す */
-const fillSlot = (slot: Booth, ex: Booth, keepSlotNumber: boolean): Booth => ({
+export const fillSlot = (slot: Booth, ex: Booth, keepSlotNumber: boolean): Booth => ({
     ...slot,
+    applicantKey: ex.applicantKey,
+    applicant: ex.applicant,
     name: ex.name,
     seatNumber: keepSlotNumber ? slot.seatNumber : (ex.seatNumber ?? slot.seatNumber),
     category: ex.category,
@@ -327,6 +336,7 @@ const fillSlot = (slot: Booth, ex: Booth, keepSlotNumber: boolean): Booth => ({
     textColor: ex.textColor,
     fontSize: ex.fontSize,
     boothType: ex.boothType ?? slot.boothType,
+    slotType: slot.slotType ?? slot.boothType,
     isEmptySlot: false,
 });
 
@@ -340,17 +350,26 @@ export const assignToSlot = (booths: Booth[], slotId: string, exhibitorId: strin
         .map(b => (b.id === slotId ? fillSlot(slot, ex, keepSlotNumber) : b));
 };
 
+/** 席から出展者を外した、空席 */
+export const emptySlotOf = (b: Booth): Booth => ({
+    ...b, name: '空き', category: 'その他', chairs: undefined, options: undefined, note: undefined,
+    color: undefined, strokeColor: undefined, fillColor: undefined, textColor: undefined,
+    applicantKey: undefined, applicant: undefined, boothType: b.slotType ?? b.boothType, slotType: undefined,
+    preferences: { wall: b.slotZone === 'wall' }, isEmptySlot: true,
+});
+
+let exhibitorSerial = 0;
+
+/** 席から外した、未配置の出展者 */
+export const exhibitorOf = (b: Booth): Booth => ({
+    ...toWaiting(b), id: `ex-${Date.now().toString(36)}-${exhibitorSerial++}`, isEmptySlot: false,
+});
+
 /** 席を空席に戻す。座っていた出展者は未配置トレイへ */
 export const vacateSlot = (booths: Booth[], slotId: string): Booth[] => {
     const b = booths.find(x => x.id === slotId);
     if (!b || b.isEmptySlot) return booths;
-    const exhibitor: Booth = { ...b, id: `ex-${Date.now().toString(36)}`, isPlaced: false, isEmptySlot: false, slotZone: undefined };
-    const empty: Booth = {
-        ...b, name: '空き', category: 'その他', chairs: undefined, options: undefined, note: undefined,
-        color: undefined, strokeColor: undefined, fillColor: undefined, textColor: undefined,
-        preferences: { wall: b.slotZone === 'wall' }, isEmptySlot: true,
-    };
-    return [...booths.map(x => (x.id === slotId ? empty : x)), exhibitor];
+    return [...booths.map(x => (x.id === slotId ? emptySlotOf(b) : x)), exhibitorOf(b)];
 };
 
 export interface AssignOptions {
@@ -627,7 +646,7 @@ export const generateFromLines = (
     const repaired = repairLayout(slots, venue, dims);
     overflow += repaired.failed;
 
-    const exhibitors = booths.filter(b => !b.isEmptySlot).map(b => ({ ...b, isPlaced: false }));
+    const exhibitors = booths.filter(b => !b.isEmptySlot).map(toWaiting);
     return {
         booths: [...repaired.booths, ...exhibitors],
         placed: repaired.booths.filter(b => b.isPlaced !== false).length,
