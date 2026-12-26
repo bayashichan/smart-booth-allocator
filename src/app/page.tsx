@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
 import {
   Booth,
@@ -34,6 +34,8 @@ import {
 import { autoLayout } from '@/utils/layoutAlgorithm';
 import NumberField from '@/components/NumberField';
 import { useDriveSync, DrivePanel, DriveBanner, DriveStatusBadge } from '@/components/DriveSync';
+import { useAdminSync, AdminApplicantsPanel, AdminBanner, AdminLoading, AdminStatusBadge } from '@/components/AdminSync';
+import { isAdminHosted } from '@/utils/adminHost';
 import { Dialog, Segmented } from '@/components/ui';
 import { Database, FileDown, FolderOpen, Share2, Shapes, X } from 'lucide-react';
 import LayoutWizard, { type WizardSettings } from '@/components/LayoutWizard';
@@ -95,6 +97,19 @@ const CanvasArea = dynamic(() => import('@/components/CanvasArea'), {
   loading: () => <div className="p-10 text-center text-sub">エディタを読み込み中...</div>,
 });
 
+/** 共有する配置から、申込データとの紐づけ（スタッフメモなどの控えを含む）を外す */
+const forSharing = (file: SaveFile): SaveFile => ({
+  ...file,
+  booths: file.booths.map(b => ({ ...b, applicantKey: undefined, applicant: undefined })),
+});
+
+/** アドレス欄を、いま開いている配置に合わせる。管理画面の中では組み込みの印（?host=admin）を消さない */
+const showPath = (path: string, method: 'pushState' | 'replaceState' = 'replaceState') => {
+  if (!isAdminHosted()) window.history[method]({}, '', path);
+};
+
+const noSubscription = () => () => {};
+
 const MAX_HISTORY  = 100;
 const STORAGE_KEY  = 'sba:autosave:v2';
 // これを超えたら共有用の短縮ID保存に切り替える。
@@ -144,6 +159,9 @@ function TitleField({ title, onCommit }: { title: string; onCommit: (title: stri
 }
 
 export default function Home() {
+  // 管理画面に組み込まれているとき、保存と出展者の取り込みは管理画面を通す
+  const hosted = useSyncExternalStore(noSubscription, isAdminHosted, () => false);
+
   const [csvUrl, setCsvUrl]   = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError]     = useState('');
@@ -382,6 +400,7 @@ export default function Home() {
   useEffect(() => {
     if (hasRestoredRef.current) return;
     hasRestoredRef.current = true;
+    if (isAdminHosted()) return;
 
     const params  = new URLSearchParams(window.location.search);
     const encoded = params.get('data');
@@ -428,7 +447,7 @@ export default function Home() {
   const applyRemote = useCallback((data: SaveFile) => {
     snapshot();
     applySaveFile(data);
-    window.history.replaceState({}, '', '/');
+    showPath('/');
   }, [snapshot, applySaveFile]);
   const drive = useDriveSync({
     buildSaveFile,
@@ -439,9 +458,18 @@ export default function Home() {
     ready: restored,
   });
 
+  // ─── 管理画面への保存と、申込データの取り込み ─────────────────────────────
+  const applyAdmin = useCallback((data: SaveFile, undoable: boolean) => {
+    if (undoable) snapshot();
+    applySaveFile(data);
+  }, [snapshot, applySaveFile]);
+  const admin = useAdminSync({
+    booths, buildSaveFile, applyRemote: applyAdmin, onBoothsChange: setBoothsH, onNotice: setNotice,
+  });
+
   // ─── 自動保存（localStorage） ─────────────────────────────────────────────
   useEffect(() => {
-    if (!hasRestoredRef.current) return;
+    if (!hasRestoredRef.current || isAdminHosted()) return;
     const t = setTimeout(() => {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(buildSaveFile()));
@@ -492,7 +520,7 @@ export default function Home() {
       }
       snapshot();
       applySaveFile(data);
-      window.history.pushState({}, '', newUrl);
+      showPath(newUrl, 'pushState');
       setLoadInput('');
       setNotice('レイアウトを読み込みました');
     } catch {
@@ -696,12 +724,13 @@ export default function Home() {
     setIsSaving(true);
     setError('');
     try {
-      const encoded = await encodeLayout(buildSaveFile());
+      const file = forSharing(buildSaveFile());
+      const encoded = await encodeLayout(file);
 
       if (encoded.length <= MAX_DATA_URL_LEN) {
         const path = `/?data=${encoded}`;
         setShareUrl(`${window.location.origin}${path}`);
-        window.history.replaceState({}, '', path);
+        showPath(path);
         return;
       }
 
@@ -709,7 +738,7 @@ export default function Home() {
       const res = await fetch('/api/layouts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildSaveFile()),
+        body: JSON.stringify(file),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
@@ -722,7 +751,7 @@ export default function Home() {
       }
       const { id } = await res.json();
       setShareUrl(`${window.location.origin}/?id=${id}`);
-      window.history.replaceState({}, '', `/?id=${id}`);
+      showPath(`/?id=${id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '共有URLの作成に失敗しました');
     } finally {
@@ -755,7 +784,7 @@ export default function Home() {
       snapshot();
       applySaveFile(data);
       // 共有URLで開いていた場合、リロードで古い状態に戻らないよう ?data= を外す
-      window.history.replaceState({}, '', '/');
+      showPath('/');
       setIsPanelOpen(false);
       setNotice('ファイルからレイアウトを読み込みました');
     } catch {
@@ -786,12 +815,13 @@ export default function Home() {
     <main className="flex h-[100dvh] flex-col overflow-hidden bg-white">
       {/* ── ヘッダー ─────────────────────────────────────────────────── */}
       <header className="flex h-14 shrink-0 items-center gap-1.5 border-b border-line px-2 lg:gap-2 lg:px-3">
-        <LogoMark />
-        <TitleField title={layoutTitle} onCommit={drive.rename} />
+        {!hosted && <LogoMark />}
+        <TitleField title={layoutTitle} onCommit={hosted ? setLayoutTitle : drive.rename} />
 
         <div className="ml-auto flex shrink-0 items-center gap-1 lg:gap-2">
+          {hosted && <AdminStatusBadge admin={admin} />}
           <span className="hidden text-xs text-sub lg:inline">
-            {drive.configured && drive.status !== 'off'
+            {hosted ? null : drive.configured && drive.status !== 'off'
               ? <DriveStatusBadge drive={drive} />
               : savedAt && `この端末に保存済み ${savedAt}`}
           </span>
@@ -809,14 +839,14 @@ export default function Home() {
         </div>
       </header>
 
-      <DriveBanner drive={drive} />
+      {hosted ? <><AdminLoading admin={admin} /><AdminBanner admin={admin} /></> : <DriveBanner drive={drive} />}
 
       {/* ── 会場・データ ─────────────────────────────────────────────── */}
       {isPanelOpen && (
         <Dialog side="right" width="sm:max-w-md" title="会場・データ" onClose={() => setIsPanelOpen(false)}>
           {error && <p role="alert" className="mb-4 rounded-md bg-danger-wash px-3 py-2 text-[13px] text-danger">{error}</p>}
           <div className="space-y-6 [&>section+section]:border-t [&>section+section]:border-line [&>section+section]:pt-6">
-            <section>
+            {hosted ? <AdminApplicantsPanel admin={admin} /> : <section>
               <h3 className="subhead mb-1">出展者のシート</h3>
               <p className="hint mb-2">
                 GoogleスプレッドシートのURLをそのまま貼れます。共有設定は「リンクを知っている全員が閲覧可」にしてください。
@@ -830,7 +860,7 @@ export default function Home() {
                   {loading ? '読込中…' : '読み込む'}
                 </button>
               </div>
-            </section>
+            </section>}
 
             <section>
               <div className="mb-3 flex items-center justify-between">
@@ -890,10 +920,10 @@ export default function Home() {
               </div>
             </section>
 
-            <section>
+            {!hosted && <section>
               <h3 className="subhead mb-2">Googleドライブに保存</h3>
               <DrivePanel drive={drive} />
-            </section>
+            </section>}
 
             <section>
               <h3 className="subhead mb-1">ファイル</h3>

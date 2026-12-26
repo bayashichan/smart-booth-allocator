@@ -117,7 +117,7 @@ export const parseSize = (raw: string): BoothSize => {
     return 1.0;
 };
 
-const parseWall = (wallRaw: string, sizeRaw: string): boolean => {
+export const parseWall = (wallRaw: string, sizeRaw: string): boolean => {
     const wall = normalize(wallRaw);
     if (/^(true|yes|y|1|○|◯|●|はい|希望|要)$/i.test(wall)) return true;
     // サイズ欄に「1テーブル（壁側希望）」のように併記されている場合も拾う
@@ -173,7 +173,7 @@ export const parseOptions = (raw: string): string[] | undefined => {
     return items.length ? items : undefined;
 };
 
-const parseCategory = (raw: string): VendorCategory => {
+export const parseCategory = (raw: string): VendorCategory => {
     const s = raw.trim();
     if (!s) return 'その他';
     const exact = VALID_CATEGORIES.find(c => c === s);
@@ -344,7 +344,7 @@ export interface MergeResult {
  * 照合キー。全角英数を半角に、ハイフン類とスペースを揃えてから比較する。
  * 「Ａ-01」「a－01」「A 01」を同じ席として扱うため。
  */
-const matchKey = (raw?: string): string =>
+export const matchKey = (raw?: string): string =>
     normalize(raw ?? '')
         .replace(/[Ａ-Ｚａ-ｚ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
         .replace(/[-‐‑–—ー－_]/g, '-')

@@ -16,9 +16,14 @@ export interface Booth {
   boothType?: string;    // 席タイプ（シートの表記。例: ボディケアブース大・オープンブース）
   isEmptySlot?: boolean; // テンプレートで作った「まだ誰も入っていない席」
   slotZone?: 'wall' | 'island'; // テンプレートで作った席の場所（壁沿い / 島）
+  slotType?: string;     // 席そのものの席タイプ。違うタイプの人が座っても、空席に戻したとき元に戻せるように持つ
   chairs?: number;       // 必要な椅子の数
   options?: string[];    // 申込オプション（延長コード・パーテーションなど）
   note?: string;         // スタッフ向けメモ
+  /** 「申込データ」のどの申込か。管理画面から取り込んだ出展者だけが持つ */
+  applicantKey?: string;
+  /** 最後に取り込んだときの申込内容。シート側だけが変わった項目を見分けるのに使う */
+  applicant?: ApplicantSnapshot;
   sizeMm?: { width: number; depth: number }; // 任意のサイズ (mm)
   color?: string;        // 後方互換用（旧データ）
   strokeColor?: string;  // 枠線色
@@ -30,6 +35,18 @@ export interface Booth {
   y: number; // グリッド座標 Y
   rotation: 0 | 90 | 180 | 270; // 向き
   isPlaced: boolean; // 配置済みフラグ
+}
+
+/** 「申込データ」の1行のうち、座席配置に使う項目 */
+export interface ApplicantSnapshot {
+  exhibitorName: string;
+  category: string;
+  boothName: string;     // 申し込んだブース（例: 内側半テーブル（標準1名））
+  power: boolean;
+  extraChairs: number;   // 椅子の追加数
+  extraStaff: number;    // 参加人数の追加
+  equipment: string;     // ボディーブースの持ち込み物品
+  staffNote: string;     // スタッフメモ
 }
 
 export interface GridConfig {
