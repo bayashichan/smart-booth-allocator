@@ -1,9 +1,11 @@
-import { getBoothGridBounds, getEntranceGridBounds, getObstacleGridBounds, type GridRect } from '@/utils/boothGeometry';
+import { getBoothGridBounds, getEntranceGridBounds, getObstacleGridBounds } from '@/utils/boothGeometry';
 import { boothZoneFromText, matchKey } from '@/utils/csvParser';
 import { distanceToNearestOutlet } from '@/utils/drawing';
 import { Booth } from '@/types/layout';
 import { isSizeMismatch } from './applicants';
 import { placedSeats, SeatingDocument, toMm, waitingExhibitors } from './document';
+import { intersects, isNearWall } from './space';
+import { checkWishes, closeMenus, REACH, wishText } from './wishes';
 
 /**
  * 配置の点検。
@@ -14,27 +16,8 @@ export interface Problem { level: 'error' | 'warning'; message: string }
 
 /** 接しているだけの席を重なりとみなさないための余裕（マス） */
 const TOUCH = 0.02;
-/** 壁からこの距離までにある席を、壁沿いとみなす (mm) */
-const WALL_REACH_MM = 1500;
-/** 電源が必要な席から、コンセントまでの目安 (mm) */
-const POWER_REACH_MM = 5000;
-
-const intersects = (a: GridRect, b: GridRect) =>
-    a.x + TOUCH < b.x + b.w && b.x + TOUCH < a.x + a.w && a.y + TOUCH < b.y + b.h && b.y + TOUCH < a.y + a.h;
 
 const label = (b: Booth) => (b.isEmptySlot ? `${b.seatNumber || '番号なし'}（空席）` : [b.seatNumber, b.name].filter(Boolean).join(' '));
-
-export const isNearWall = (doc: SeatingDocument, b: Booth): boolean => {
-    if (b.slotZone) return b.slotZone === 'wall';
-    const r = getBoothGridBounds(b, doc.dimensions);
-    const reach = WALL_REACH_MM / doc.dimensions.gridUnitMm;
-    const { cols, rows } = doc.venue;
-    return r.x < reach || r.y < reach || r.x + r.w > cols - reach || r.y + r.h > rows - reach
-        || doc.obstacles.filter(o => o.type === 'wall').some(o => {
-            const w = getObstacleGridBounds(o);
-            return intersects({ x: r.x - reach, y: r.y - reach, w: r.w + reach * 2, h: r.h + reach * 2 }, w);
-        });
-};
 
 export const checkLayout = (doc: SeatingDocument): Problem[] => {
     const problems: Problem[] = [];
@@ -72,13 +55,21 @@ export const checkLayout = (doc: SeatingDocument): Problem[] => {
         if (zone === 'wall' && !isNearWall(doc, b)) add('warning', `${label(b)} は壁側の申込ですが、壁沿いではない席にいます`);
         if (b.preferences.power) {
             const distance = distanceToNearestOutlet(b, doc.outlets, doc.dimensions) * doc.dimensions.gridUnitMm;
-            if (distance !== Infinity && distance > POWER_REACH_MM) {
+            if (distance !== Infinity && distance > REACH.power) {
                 add('warning', `${label(b)} は電源が必要ですが、一番近いコンセントまで約${(distance / 1000).toFixed(1)}mあります`);
             }
         }
     }
     const powerUsers = seats.filter(({ b }) => !b.isEmptySlot && b.preferences.power).length;
     if (powerUsers && doc.outlets.length === 0) add('warning', `電源が必要な出展者が${powerUsers}人いますが、コンセントの位置が登録されていません`);
+
+    const seatOf = (b: Booth | undefined, name: string) => (b ? label(b) : name);
+    for (const { wish, state, a, b, detail } of checkWishes(doc)) {
+        if (state === 'unmet') add('warning', `希望「${wishText(wish, r => seatOf(r === wish.a ? a : b, r.name))}」がまだです（${detail}）`);
+    }
+    for (const { a, b, genres, beside } of closeMenus(doc)) {
+        if (beside) add('warning', `${label(a)} と ${label(b)} は隣どうしで、メニューが似ています（${genres.join('・')}）`);
+    }
 
     const waiting = waitingExhibitors(doc);
     if (waiting.length) {

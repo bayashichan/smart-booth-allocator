@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback, useSyncExternalStore } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
 import {
   Booth,
@@ -19,6 +19,8 @@ import {
   DEFAULT_BACKGROUND_COLOR,
   DEFAULT_BOOTH_FONT_SIZE,
   DEFAULT_LEGEND,
+  DEFAULT_WISHES,
+  SeatingWishes,
 } from '@/types/layout';
 import {
   fetchSheet,
@@ -37,9 +39,13 @@ import { useDriveSync, DrivePanel, DriveBanner, DriveStatusBadge } from '@/compo
 import { useAdminSync, AdminApplicantsPanel, AdminBanner, AdminLoading, AdminStatusBadge } from '@/components/AdminSync';
 import { isAdminHosted } from '@/utils/adminHost';
 import { Dialog, Segmented } from '@/components/ui';
-import { Database, FileDown, FolderOpen, Share2, Shapes, X } from 'lucide-react';
+import { Database, FileDown, FolderOpen, ListChecks, Share2, Shapes, X } from 'lucide-react';
 import LayoutWizard, { type WizardSettings } from '@/components/LayoutWizard';
-import { generateTemplate, assignSlots, repairLayout, generateFromLines, groupSeatTypes, type SeatLine } from '@/utils/template';
+import SeatingNeeds from '@/components/SeatingNeeds';
+import { toDocument } from '@/lib/seating/document';
+import { arrangeByWishes, assignWaiting, wishScore } from '@/lib/seating/operations';
+import { closeMenus } from '@/lib/seating/wishes';
+import { generateTemplate, repairLayout, type AssignOptions, generateFromLines, groupSeatTypes, type SeatLine } from '@/utils/template';
 import { getBoothSizeMm, getObstacleGridBounds, getEntranceGridBounds } from '@/utils/boothGeometry';
 
 /** 大きな配列でも落ちないよう分割して base64 化する */
@@ -97,10 +103,13 @@ const CanvasArea = dynamic(() => import('@/components/CanvasArea'), {
   loading: () => <div className="p-10 text-center text-sub">エディタを読み込み中...</div>,
 });
 
-/** 共有する配置から、申込データとの紐づけ（スタッフメモなどの控えを含む）を外す */
+/** 共有する配置から、申込データとの紐づけ（スタッフメモなどの控えを含む）と、運営だけが見る席の希望を外す */
 const forSharing = (file: SaveFile): SaveFile => ({
   ...file,
-  booths: file.booths.map(b => ({ ...b, applicantKey: undefined, applicant: undefined })),
+  wishes: undefined,
+  booths: file.booths.map(b => ({
+    ...b, applicantKey: undefined, applicant: undefined, menu: undefined, genres: undefined, fixed: undefined,
+  })),
 });
 
 /** アドレス欄を、いま開いている配置に合わせる。管理画面の中では組み込みの印（?host=admin）を消さない */
@@ -130,6 +139,7 @@ type Snapshot = {
   seatFontSize: number;
   outlets: Outlet[];
   drawing: DrawingSettings;
+  wishes: SeatingWishes;
 };
 
 type ChangeOptions = { coalesceKey?: string };
@@ -188,6 +198,8 @@ export default function Home() {
   const [outlets, setOutlets] = useState<Outlet[]>([]);
   const [drawing, setDrawing] = useState<DrawingSettings>(DEFAULT_DRAWING);
   const [drawingMode, setDrawingMode] = useState<DrawingMode>('staff');
+  const [wishes, setWishes] = useState<SeatingWishes>(DEFAULT_WISHES);
+  const [isNeedsOpen, setIsNeedsOpen] = useState(false);
   const [layoutTitle, setLayoutTitle] = useState('');
   const [isWizardOpen, setIsWizardOpen] = useState(false);
   const [wizardSettings, setWizardSettings] = useState<WizardSettings | undefined>(undefined);
@@ -211,7 +223,7 @@ export default function Home() {
   const stateRef   = useRef<Snapshot>({
     booths, obstacles, entrances, textLabels,
     venue: { cols: layoutCols, rows: layoutRows },
-    dims, categoryColors, backgroundColor, legend, seatFontSize, outlets, drawing,
+    dims, categoryColors, backgroundColor, legend, seatFontSize, outlets, drawing, wishes,
   });
   const isRestoringRef = useRef(false);
   const lastCoalesceRef = useRef<{ key: string; at: number } | null>(null);
@@ -222,10 +234,10 @@ export default function Home() {
     stateRef.current = {
       booths, obstacles, entrances, textLabels,
       venue: { cols: layoutCols, rows: layoutRows },
-      dims, categoryColors, backgroundColor, legend, seatFontSize, outlets, drawing,
+      dims, categoryColors, backgroundColor, legend, seatFontSize, outlets, drawing, wishes,
     };
   }, [booths, obstacles, entrances, textLabels, layoutCols, layoutRows, dims, categoryColors,
-      backgroundColor, legend, seatFontSize, outlets, drawing]);
+      backgroundColor, legend, seatFontSize, outlets, drawing, wishes]);
 
   const applySnapshot = (s: Snapshot) => {
     isRestoringRef.current = true;
@@ -242,6 +254,7 @@ export default function Home() {
     setSeatFontSize(s.seatFontSize);
     setOutlets(s.outlets);
     setDrawing(s.drawing);
+    setWishes(s.wishes);
     isRestoringRef.current = false;
   };
 
@@ -346,6 +359,10 @@ export default function Home() {
     snapshot(opts); setDrawing(v);
   }, [snapshot]);
 
+  const setWishesH = useCallback((v: SeatingWishes, opts?: ChangeOptions) => {
+    snapshot(opts); setWishes(v);
+  }, [snapshot]);
+
   const buildSaveFile = useCallback((): SaveFile => ({
     version: 5,
     title: layoutTitle || undefined,
@@ -360,8 +377,9 @@ export default function Home() {
     backgroundColor,
     legend,
     boothFontSize: seatFontSize,
+    wishes,
   }), [booths, obstacles, entrances, textLabels, layoutCols, layoutRows, dims, categoryColors,
-       backgroundColor, legend, seatFontSize, outlets, drawing, layoutTitle]);
+       backgroundColor, legend, seatFontSize, outlets, drawing, wishes, layoutTitle]);
 
   const applySaveFile = useCallback((data: SaveFile) => {
     if (data.booths)     setBooths(data.booths);
@@ -392,6 +410,7 @@ export default function Home() {
       customerList: { ...DEFAULT_DRAWING.customerList, ...(data.drawing?.customerList ?? {}) },
       staffList: { ...DEFAULT_DRAWING.staffList, ...(data.drawing?.staffList ?? {}) },
     });
+    setWishes({ ...DEFAULT_WISHES, ...data.wishes });
     setLayoutTitle(data.title ?? '');
   }, []);
 
@@ -591,6 +610,23 @@ export default function Home() {
   // ─── 配置テンプレート（空席の枠を作る → 割り当て） ─────────────────────
   const venueForLayout = { cols: layoutCols, rows: layoutRows, obstacles, entrances };
 
+  /** 空席に割り当てる。登録した席の希望と、メニューの系統にも合わせる */
+  const assignTo = (list: Booth[], options: AssignOptions) => assignWaiting(toDocument({ ...buildSaveFile(), booths: list }), options);
+
+  // ─── 電源・希望・メニューの一覧 ───────────────────────────────────────────
+  const needsDoc = useMemo(() => (isNeedsOpen ? toDocument(buildSaveFile()) : null), [isNeedsOpen, buildSaveFile]);
+  const handleArrange = (): string => {
+    // 席をつくるときの設定で切っていても、このボタンは希望とメニューに合わせるためのもの
+    const options = { ...wizardSettings?.assign, followWishes: true, separateMenus: true };
+    const { doc, moves } = arrangeByWishes(toDocument(buildSaveFile()), options);
+    const { ok, total } = wishScore(doc);
+    const close = closeMenus(doc).filter(p => p.beside).length;
+    const now = [total ? `席の希望は${total}件中${ok}件かなっています。` : '', close ? `似たメニューの隣どうしが${close}組残っています。` : ''].join('');
+    if (!moves.length) return `入れ替えで良くなるところはありません。${now}`;
+    setBoothsH(doc.booths);
+    return `${moves.length}人の席を替えました。${now}「元に戻す」で前の席に戻せます。`;
+  };
+
   const handleCreateTemplate = (settings: WizardSettings) => {
     setWizardSettings(settings);
     const res = generateTemplate(booths, venueForLayout, dims, settings.template);
@@ -598,7 +634,7 @@ export default function Home() {
     let msg = `空席を作りました（壁沿い ${res.wallSlots}席 / ロの字島 ${res.islandCount}つ・${res.islandSlots}席）。`;
     if (res.overflow) msg += ` 会場に入りきらない ${res.overflow}席は未配置です。通路幅や島の形を見直してください。`;
     if (settings.autoAssign) {
-      const a = assignSlots(next, outlets, dims, settings.assign);
+      const a = assignTo(next, settings.assign);
       next = a.booths;
       msg += ` ${a.assigned}人を割り当てました。`;
       if (a.left) msg += ` 席が足りず ${a.left}人が未配置です。`;
@@ -613,7 +649,7 @@ export default function Home() {
 
   const handleAssignOnly = (settings: WizardSettings) => {
     setWizardSettings(settings);
-    const a = assignSlots(booths, outlets, dims, settings.assign);
+    const a = assignTo(booths, settings.assign);
     snapshot();
     setBooths(a.booths);
     setNotice(`${a.assigned}人を空席に割り当てました。${a.left ? ` ${a.left}人は合う席が無く未配置です。` : ''}`);
@@ -649,7 +685,7 @@ export default function Home() {
     if (r.moved) msg += ` 重なりやはみ出しを ${r.moved}席 直しました。`;
     if (r.overflow) msg += ` ${r.overflow}席は置き場所が無く未配置です。`;
     if (settings.autoAssign) {
-      const a = assignSlots(next, outlets, dims, settings.assign);
+      const a = assignTo(next, settings.assign);
       next = a.booths;
       msg += ` ${a.assigned}人を割り当てました。`;
       if (a.left) msg += ` ${a.left}人が未配置です。`;
@@ -829,6 +865,10 @@ export default function Home() {
             className="btn btn-quiet max-lg:btn-icon">
             <Database size={18} /><span className="hidden lg:inline">会場・データ</span>
           </button>
+          <button type="button" onClick={() => setIsNeedsOpen(true)} aria-label="希望・メニュー" title="電源が必要な人、隣・近くの希望、似たメニューの一覧"
+            className="btn btn-quiet max-lg:btn-icon">
+            <ListChecks size={18} /><span className="hidden lg:inline">希望・メニュー</span>
+          </button>
           <button type="button" onClick={handleShare} disabled={isSaving} aria-label="共有" title="共有URLをつくる"
             className="btn btn-quiet max-lg:btn-icon">
             <Share2 size={18} /><span className="hidden lg:inline">{isSaving ? '作成中…' : '共有'}</span>
@@ -840,6 +880,11 @@ export default function Home() {
       </header>
 
       {hosted ? <><AdminLoading admin={admin} /><AdminBanner admin={admin} /></> : <DriveBanner drive={drive} />}
+
+      {needsDoc && (
+        <SeatingNeeds doc={needsDoc} applicants={hosted ? admin.applicants : null}
+          onBoothsChange={setBoothsH} onWishesChange={setWishesH} onArrange={handleArrange} onClose={() => setIsNeedsOpen(false)} />
+      )}
 
       {/* ── 会場・データ ─────────────────────────────────────────────── */}
       {isPanelOpen && (

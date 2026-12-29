@@ -6,12 +6,20 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { GET, POST } from '../src/app/api/mcp/[[...key]]/route';
+import type { Applicant } from '../src/lib/seating/applicants';
 import type { SaveFile } from '../src/types/layout';
 import { APPLICANTS } from './fixtures';
 
 const KEY = `seat_${'k'.repeat(43)}`;
 const APP = 'https://app.example/api/mcp';
 const realFetch = globalThis.fetch;
+
+/** 備考と出展メニュー */
+const EXTRA: Record<string, Partial<Applicant>> = {
+    half0: { remarks: '占いの店8さんの隣を希望します', menuName: '手相 10分' },
+    half1: { menuName: '手相鑑定' }, half2: { menuName: '手相と数秘' }, half3: { menuName: 'なんでも相談' },
+    full1: { staffNote: '当日コンセントを使うかも' },
+};
 
 /** 保存先の代わり。版の確かめ方は本物と同じ */
 let store: { version: number; layout: SaveFile | null; note: string; saves: number };
@@ -25,7 +33,7 @@ const worker = async (url: URL, init: RequestInit = {}) => {
         case '/api/seats/state':
             return reply({ eventId: 'sheet', eventName: '第7回', version: store.version, layout: store.layout, note: store.note, updatedBy: 'ai' });
         case '/api/seats/applicants':
-            return reply({ applicants: APPLICANTS.map(a => ({ ...a, remarks: a.key === 'half0' ? '入口の近くを希望します' : '' })) });
+            return reply({ applicants: APPLICANTS.map(a => ({ ...a, ...EXTRA[a.key] })) });
         case '/api/seats/layout':
             beforeSave?.();
             if (body.baseVersion !== store.version) return reply({ error: '先に変更されています', code: 'conflict' }, 409);
@@ -95,7 +103,7 @@ test('道具: 見るだけのものと変えるものが分かり、シートへ
     const { client } = await connect();
     const { tools } = await client.listTools();
     const readOnly = tools.filter(t => t.annotations?.readOnlyHint).map(t => t.name).sort();
-    assert.deepEqual(readOnly, ['check_layout', 'get_overview', 'list_exhibitors', 'list_history', 'list_seats', 'view_layout']);
+    assert.deepEqual(readOnly, ['check_layout', 'get_overview', 'list_exhibitors', 'list_history', 'list_seating_needs', 'list_seats', 'view_layout']);
     assert.ok(tools.every(t => t.description && t.title && t.annotations));
     assert.ok(!tools.some(t => /sheet/.test(t.name)));
 });
@@ -127,6 +135,40 @@ test('通し: 取り込み → 会場 → 席を作る → 席替え → 点検 
     const [image, legend] = (await raw('view_layout')).content as { data: string; text: string }[];
     assert.equal(Buffer.from(image.data, 'base64').subarray(1, 4).toString(), 'PNG');
     assert.match(legend.text, /21\.6m × 18m/);
+});
+
+test('希望とメニュー: 一覧 → 登録 → 系統の手直し → 席替え', async () => {
+    const { call, fail } = await connect();
+    await call('sync_applicants');
+    await call('create_seats', { assign_options: { separate_menus: false } });
+
+    const needs = await call('list_seating_needs');
+    assert.deepEqual(needs.power.exhibitors.map((e: { name: string }) => e.name), ['物販の店1']);
+    assert.deepEqual(needs.power.maybe.map((e: { name: string }) => e.name), ['物販の店2']);
+    assert.deepEqual(needs.remarks.map((r: { exhibitor: string; suggestions: unknown }) => [r.exhibitor, r.suggestions]),
+        [['占いの店1', [{ kind: 'adjacent', partner: '占いの店8', partner_key: 'half7' }]]]);
+    assert.deepEqual(needs.menus.genres.map((g: { genre: string; count: number }) => [g.genre, g.count]), [['手相', 3], ['数秘・数霊', 1]]);
+    assert.ok(needs.menus.unclassified.some((e: { menu?: string }) => e.menu === 'なんでも相談'));
+    assert.ok(needs.menus.similar_but_close.some((p: { side_by_side?: boolean }) => p.side_by_side));
+
+    await call('set_wishes', { add: [{ kind: 'adjacent', exhibitor: '占いの店1', partner: 'half7' }] });
+    await call('set_menu_genres', { items: [{ exhibitor: '占いの店4', genres: ['手相'] }], loose_genres: ['数秘・数霊'] });
+    assert.match(await fail('set_wishes', { add: [{ kind: 'near', exhibitor: '占いの店1' }] }), /相手/);
+
+    const arranged = await call('arrange_by_wishes');
+    assert.match(arranged.result, /人の席を替えました.*席の希望は1件中1件かなっています/);
+    assert.ok(!arranged.problems.warnings.some((w: string) => /メニューが似ています/.test(w)));
+
+    const after = await call('list_seating_needs', { sections: ['wishes', 'remarks'] });
+    assert.deepEqual([after.wishes[0].state, after.remarks, after.menus], ['ok', [], undefined]);
+    const { exhibitors } = await call('list_exhibitors', { genre: '手相' });
+    assert.deepEqual(exhibitors.map((e: { name: string }) => e.name).sort(), ['占いの店1', '占いの店2', '占いの店3', '占いの店4']);
+
+    // 希望だけの変更も保存される
+    const saves = store.saves;
+    await call('set_wishes', { remove: [after.wishes[0].id] });
+    assert.equal(store.saves, saves + 1);
+    assert.equal(store.layout?.wishes?.list.length, 0);
 });
 
 test('競合: 画面で先に直されていたら、その内容の上に同じ操作をやり直す', async () => {

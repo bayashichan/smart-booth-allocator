@@ -39,7 +39,8 @@ import {
     staffDetail,
 } from '@/utils/drawing';
 import { VALID_CATEGORIES } from '@/utils/csvParser';
-import { assignToSlot, vacateSlot, seatTypeKey } from '@/utils/template';
+import { assignToSlot, swapOccupants, vacateSlot, seatTypeKey } from '@/utils/template';
+import { genresOf } from '@/lib/seating/genres';
 import {
     getBoothSizeMm,
     getBoothGridBounds,
@@ -2823,7 +2824,15 @@ export default function CanvasArea({
                                         onChange={(e) => updateBooth(selectedBooth.id, { preferences: { ...selectedBooth.preferences, nearEntrance: e.target.checked } })} />
                                     入口の近く
                                 </label>
+                                <label className="check" title="「希望に合わせて席替え」で、この人の席を動かしません">
+                                    <input type="checkbox" checked={!!selectedBooth.fixed}
+                                        onChange={(e) => updateBooth(selectedBooth.id, { fixed: e.target.checked || undefined })} />
+                                    この席から動かさない
+                                </label>
                             </div>
+                            {genresOf(selectedBooth).length > 0 && (
+                                <p className="hint">メニューの系統: {genresOf(selectedBooth).join('・')}</p>
+                            )}
                             <div className="flex items-center gap-2">
                                 <label className="text-[13px] shrink-0">椅子</label>
                                 <NumberField value={selectedBooth.chairs ?? 0} min={0} max={20} step={1}
@@ -2856,24 +2865,11 @@ export default function CanvasArea({
                                 onChange={(e) => {
                                     const targetId = e.target.value;
                                     if (targetId === selectedBooth.id) return;
-                                    const target = booths.find(b => b.id === targetId);
-                                    if (!target) return;
-                                    const pick = (b: Booth) => ({
-                                        name: b.name, category: b.category, seatNumber: b.seatNumber,
-                                        preferences: b.preferences, color: b.color,
-                                        chairs: b.chairs, options: b.options, note: b.note,
-                                        strokeColor: b.strokeColor, fillColor: b.fillColor, textColor: b.textColor,
-                                    });
-                                    // 2つの座席の中身だけを入れ替える（位置はそのまま）
-                                    onBoothsChange(booths.map(b => {
-                                        if (b.id === selectedBooth.id) return { ...b, ...pick(target) };
-                                        if (b.id === targetId)          return { ...b, ...pick(selectedBooth) };
-                                        return b;
-                                    }));
+                                    onBoothsChange(swapOccupants(booths, selectedBooth.id, targetId));
                                 }}
                                 className="field w-full"
                             >
-                                {booths.map(b => (
+                                {booths.filter(b => !(b.isEmptySlot && b.isPlaced === false)).map(b => (
                                     <option key={b.id} value={b.id}>
                                         {b.seatNumber ? `#${b.seatNumber} ` : ''}{b.name}{b.isPlaced === false ? ' (未配置)' : ''}
                                     </option>

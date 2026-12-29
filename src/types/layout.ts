@@ -20,6 +20,9 @@ export interface Booth {
   chairs?: number;       // 必要な椅子の数
   options?: string[];    // 申込オプション（延長コード・パーテーションなど）
   note?: string;         // スタッフ向けメモ
+  menu?: string;         // 出展メニュー（スプレッドシートの列から読んだとき。申込データから取り込んだ人は applicant.menuName）
+  genres?: string[];     // 人が決めたメニューの系統。未指定なら、メニューの文章から自動で分ける
+  fixed?: boolean;       // この席から動かさない（自動の席替えの対象にしない）
   /** 「申込データ」のどの申込か。管理画面から取り込んだ出展者だけが持つ */
   applicantKey?: string;
   /** 最後に取り込んだときの申込内容。シート側だけが変わった項目を見分けるのに使う */
@@ -47,7 +50,42 @@ export interface ApplicantSnapshot {
   extraStaff: number;    // 参加人数の追加
   equipment: string;     // ボディーブースの持ち込み物品
   staffNote: string;     // スタッフメモ
+  menuName?: string;     // 出展メニュー
 }
+
+/**
+ * 席の希望の種類。
+ *   adjacent = 隣どうし / near = 近く / apart = 離す（相手が要る）
+ *   end = 列の端 / corner = 会場の隅 / entrance = 入口の近く（本人だけの希望）
+ */
+export type WishKind = 'adjacent' | 'near' | 'apart' | 'end' | 'corner' | 'entrance';
+
+/** 出展者を指す。席を替わっても、申込データを取り込み直しても同じ人を指せるようにする */
+export interface PersonRef {
+  key?: string; // 申込のキー。申込データから取り込んだ人だけが持つ
+  name: string;
+}
+
+export interface SeatWish {
+  id: string;
+  kind: WishKind;
+  a: PersonRef;
+  b?: PersonRef;
+  note?: string;
+}
+
+/** 席の希望と、似たメニューの離し方。運営だけが見るもので、共有URLや図面には出さない */
+export interface SeatingWishes {
+  list: SeatWish[];
+  /** 備考を読んで「席の対応は要らない」と決めた出展者 */
+  settled: PersonRef[];
+  /** 席を離さなくてよい系統 */
+  looseGenres: string[];
+  /** 似たメニューの人どうしを、どれだけ離すか (mm) */
+  separateMm: number;
+}
+
+export const DEFAULT_WISHES: SeatingWishes = { list: [], settled: [], looseGenres: [], separateMm: 4000 };
 
 export interface GridConfig {
   unitSizeMm: number; // 450mm
@@ -201,6 +239,8 @@ export interface SaveFile {
   // v5 以降。コンセント位置と図面の描き分け設定。
   outlets?: Outlet[];
   drawing?: DrawingSettings;
+  /** 席の希望（隣・近く・離す）と、メニューの系統の扱い */
+  wishes?: SeatingWishes;
   /** Google ドライブ保存時に付ける名前 */
   title?: string;
 }

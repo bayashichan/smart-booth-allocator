@@ -16,6 +16,11 @@ export interface Applicant extends ApplicantSnapshot {
     seatNumber: string;
     /** 申込者が書いた備考・質問。配置データには保存しない */
     remarks: string;
+    /**
+     * 備考・スタッフメモに氏名で書かれている、ほかの申込者。
+     * 氏名はここへ渡ってこない。GASが照らし合わせ、「どの文章の何文字目に、どの申込の人が出てくるか」だけを返す
+     */
+    mentions?: { key: string; field: 'remarks' | 'staffNote'; at: number }[];
 }
 
 type Content = Pick<Booth, 'name' | 'category' | 'boothType' | 'preferences' | 'chairs' | 'options' | 'note'>;
@@ -39,6 +44,7 @@ const contentOf = (a: ApplicantSnapshot): Content => {
 const snapshotOf = (a: Applicant): ApplicantSnapshot => ({
     exhibitorName: a.exhibitorName, category: a.category, boothName: a.boothName, power: a.power,
     extraChairs: a.extraChairs, extraStaff: a.extraStaff, equipment: a.equipment, staffNote: a.staffNote,
+    menuName: a.menuName?.trim() || undefined,
 });
 
 /** 申込をまだ席の決まっていない出展者にする */
@@ -62,9 +68,11 @@ export interface SyncResult {
     removed: string[];
     /** 申込内容が変わった人 */
     updated: string[];
+    /** 出展メニューだけが変わった人。席の並びには出ないので、名前は挙げず人数だけ知らせる */
+    menus: number;
 }
 
-export const hasSyncChanges = (r: SyncResult) => r.added.length + r.removed.length + r.updated.length > 0;
+export const hasSyncChanges = (r: SyncResult) => r.added.length + r.removed.length + r.updated.length + r.menus > 0;
 
 /**
  * 申込データの内容を配置に反映する。
@@ -93,6 +101,7 @@ export const syncApplicants = (existing: Booth[], applicants: Applicant[]): Sync
     }
 
     const added: string[] = [], removed: string[] = [], updated: string[] = [];
+    let menus = 0;
     const usedIds = new Set(existing.map(b => b.id));
     const booths: Booth[] = [];
 
@@ -113,6 +122,11 @@ export const syncApplicants = (existing: Booth[], applicants: Applicant[]): Sync
         }
 
         const merged: Booth = { ...b, applicantKey: a.key, applicant: snapshot };
+        if (b.applicant && same({ ...b.applicant, menuName: undefined }, { ...snapshot, menuName: undefined })) {
+            menus++;
+            booths.push(merged);
+            continue;
+        }
         // 前回の取り込みから、シート側で変わった項目だけを新しくする
         const before = b.applicant ? contentOf(b.applicant) : undefined;
         const patch = Object.fromEntries(
@@ -137,7 +151,7 @@ export const syncApplicants = (existing: Booth[], applicants: Applicant[]): Sync
         added.push(a.exhibitorName);
         booths.push(b);
     }
-    return { booths, added, removed, updated };
+    return { booths, added, removed, updated, menus };
 };
 
 /** 申し込んだブースと、座っている席の大きさが違うか */

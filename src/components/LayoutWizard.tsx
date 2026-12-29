@@ -355,6 +355,8 @@ export default function LayoutWizard({
                                     { key: 'powerNearOutlet', label: `電源が必要な人をコンセントの近くに${outlets.length ? '' : '（コンセントが未登録です）'}` },
                                     { key: 'wallPreference', label: '壁側希望の人を壁沿いの席に' },
                                     { key: 'groupByCategory', label: '同じカテゴリを隣どうしに' },
+                                    { key: 'followWishes', label: '登録した席の希望（隣・近く・離すなど）に合わせて' },
+                                    { key: 'separateMenus', label: '似たメニューの人は離して' },
                                     { key: 'keepSlotNumber', label: '席番号を配置順（A-01、B-01…）に付け直す' },
                                 ] as const).map(o => (
                                     <label key={o.key} className="check">
