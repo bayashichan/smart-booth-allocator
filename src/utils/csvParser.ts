@@ -30,6 +30,7 @@ export interface ColumnMapping {
     chairs: number;
     options: number;
     note: number;
+    menu: number;
 }
 
 export const UNUSED_COLUMN = -1;
@@ -39,6 +40,7 @@ export const EMPTY_MAPPING: ColumnMapping = {
     category: UNUSED_COLUMN, wall: UNUSED_COLUMN,
     widthMm: UNUSED_COLUMN, depthMm: UNUSED_COLUMN,
     power: UNUSED_COLUMN, chairs: UNUSED_COLUMN, options: UNUSED_COLUMN, note: UNUSED_COLUMN,
+    menu: UNUSED_COLUMN,
 };
 
 export const MAPPING_FIELDS: { key: keyof ColumnMapping; label: string; hint: string }[] = [
@@ -53,6 +55,7 @@ export const MAPPING_FIELDS: { key: keyof ColumnMapping; label: string; hint: st
     { key: 'chairs',     label: '椅子の数',     hint: '「2」「椅子2脚」など。スタッフ用図面に表示' },
     { key: 'options',    label: 'オプション',   hint: '「延長コード、パーテーション」など。読点・カンマ区切り' },
     { key: 'note',       label: 'スタッフメモ', hint: '備考など。スタッフ用図面に表示' },
+    { key: 'menu',       label: '出展メニュー', hint: '似たメニューの人を離すのに使う。図面には出ません' },
 ];
 
 /** 0 -> A, 8 -> I, 26 -> AA */
@@ -251,6 +254,7 @@ export const guessMapping = (data: SheetData): ColumnMapping => {
         chairs:     pickByHeader(c, [/椅子|イス|いす|チェア/, /^chairs?$/i]),
         options:    pickByHeader(c, [/オプション/, /備品|レンタル/, /^options?$/i]),
         note:       pickByHeader(c, [/備考|メモ|連絡事項/, /^note$/i]),
+        menu:       pickByHeader(c, [/出展メニュー/, /メニュー|提供内容/, /^menu$/i]),
     };
 };
 
@@ -304,6 +308,7 @@ export const buildBooths = (rows: string[][], mapping: ColumnMapping): Booth[] =
                 chairs: parseChairs(get(row, 'chairs')),
                 options: parseOptions(get(row, 'options')),
                 note: get(row, 'note').trim() || undefined,
+                menu: get(row, 'menu').trim() || undefined,
                 // 幅・奥行きの両方が指定されたときだけ個別サイズを使う
                 sizeMm: widthMm && depthMm ? { width: widthMm, depth: depthMm } : undefined,
                 x: 0,
@@ -429,6 +434,8 @@ export const mergeBooths = (
             strokeColor: prev.strokeColor,
             fillColor: prev.fillColor,
             textColor: prev.textColor,
+            genres: prev.genres,
+            fixed: prev.fixed,
             preferences: { ...prev.preferences, wall: row.preferences.wall, power: row.preferences.power },
             isEmptySlot: false,
         };

@@ -1,4 +1,4 @@
-import { Booth } from '@/types/layout';
+import { Booth, SeatingWishes, WishKind } from '@/types/layout';
 import { getBoothSizeMm } from '@/utils/boothGeometry';
 import { matchKey } from '@/utils/csvParser';
 import {
@@ -6,7 +6,10 @@ import {
     exhibitorOf, fillSlot, generateFromLines, generateTemplate, groupSeatTypes, SeatLine, seatTypeKey, SlotPlacement, TemplateOptions,
 } from '@/utils/template';
 import { Applicant, syncApplicants } from './applicants';
+import { ArrangeInput, arrangeSeats, SeatMove } from './arrange';
 import { findExhibitor, findSeat, placedSeats, SeatingDocument, SeatingInputError, toGrid } from './document';
+import { cleanGenres, genresOf } from './genres';
+import { addWish, checkWishes, needsPartner, refOf, removeWishes, settle, wishText } from './wishes';
 
 /**
  * 配置への操作。どれも元の配置は変えず、新しい配置と、何をしたかの短い説明を返す。
@@ -78,6 +81,7 @@ export const syncFromSheet = (doc: SeatingDocument, applicants: Applicant[]): Ch
         r.added.length && `追加${r.added.length}件（${names(r.added)}）`,
         r.removed.length && `取り消し${r.removed.length}件（${names(r.removed)}）`,
         r.updated.length && `内容の変更${r.updated.length}件（${names(r.updated)}）`,
+        r.menus && `出展メニューの更新${r.menus}件`,
     ].filter(Boolean);
     return {
         doc: withBooths(doc, r.booths),
@@ -87,8 +91,30 @@ export const syncFromSheet = (doc: SeatingDocument, applicants: Applicant[]): Ch
 
 // ─── 席をつくる ──────────────────────────────────────────────
 
-const assignInto = (doc: SeatingDocument, booths: Booth[], options?: Partial<AssignOptions>) =>
-    assignSlots(booths, doc.outlets, doc.dimensions, { ...DEFAULT_ASSIGN_OPTIONS, ...options });
+/**
+ * 席の決まっていない人を空席に入れ、そのあと希望と似たメニューに合わせて入れ替える。
+ * 入れ替えるのはいま席を決めた人どうしだけで、もう座っている人は動かさない。画面からも同じものを使う。
+ */
+export const assignWaiting = (doc: SeatingDocument, options?: Partial<AssignOptions>) => {
+    const opts = { ...DEFAULT_ASSIGN_OPTIONS, ...options };
+    const seated = new Set(placedSeats(doc).filter(b => !b.isEmptySlot).map(b => b.id));
+    const a = assignSlots(doc.booths, doc.outlets, doc.dimensions, opts);
+    const { booths } = arrangeSeats(withBooths(doc, a.booths), { ...opts, fresh: true, movable: b => !seated.has(b.id) });
+    return { booths, assigned: a.assigned, left: a.left };
+};
+
+/** 席をつくったあとの割り当て。希望がどれだけかなったかも伝える */
+const assignInto = (doc: SeatingDocument, options?: Partial<AssignOptions>) => {
+    const a = assignWaiting(doc, options);
+    const next = withBooths(doc, a.booths);
+    const { ok, total } = wishScore(next);
+    return { doc: next, assigned: a.assigned, left: a.left, wishes: total ? `。席の希望は${total}件中${ok}件かなっています` : '' };
+};
+
+export const wishScore = (doc: SeatingDocument) => {
+    const list = checkWishes(doc).filter(s => s.state !== 'missing');
+    return { ok: list.filter(s => s.state === 'ok').length, total: list.length };
+};
 
 const requireExhibitors = (doc: SeatingDocument) => {
     if (!doc.booths.some(b => !b.isEmptySlot)) {
@@ -124,8 +150,8 @@ export const createFromTemplate = (
     let summary = `席を作りました（壁沿い${r.wallSlots}席、ロの字の島${r.islandCount}つ・${r.islandSlots}席）`;
     if (r.overflow) summary += `。会場に入りきらない席が${r.overflow}あります。通路を狭めるか、島の形を変えてください`;
     if (!assign) return { doc: withBooths(doc, r.booths), summary };
-    const a = assignInto(doc, r.booths, assignOptions);
-    return { doc: withBooths(doc, a.booths), summary: `${summary}。${a.assigned}人を割り当て、${a.left}人が未配置です` };
+    const a = assignInto(withBooths(doc, r.booths), assignOptions);
+    return { doc: a.doc, summary: `${summary}。${a.assigned}人を割り当て、${a.left}人が未配置です${a.wishes}` };
 };
 
 export interface LineInput {
@@ -146,13 +172,92 @@ export const createFromLines = (
     if (r.skipped) summary += `。出展者の数より多い${r.skipped}席は作っていません`;
     if (r.overflow) summary += `。${r.overflow}席が図に無く、未配置のままです`;
     if (!assign) return { doc: withBooths(doc, r.booths), summary };
-    const a = assignInto(doc, r.booths, assignOptions);
-    return { doc: withBooths(doc, a.booths), summary: `${summary}。${a.assigned}人を割り当て、${a.left}人が未配置です` };
+    const a = assignInto(withBooths(doc, r.booths), assignOptions);
+    return { doc: a.doc, summary: `${summary}。${a.assigned}人を割り当て、${a.left}人が未配置です${a.wishes}` };
 };
 
 export const autoAssign = (doc: SeatingDocument, options?: Partial<AssignOptions>): Change => {
-    const a = assignInto(doc, doc.booths, options);
-    return { doc: withBooths(doc, a.booths), summary: `${a.assigned}人を空席に割り当て、${a.left}人が未配置です` };
+    const a = assignInto(doc, options);
+    return { doc: a.doc, summary: `${a.assigned}人を空席に割り当て、${a.left}人が未配置です${a.wishes}` };
+};
+
+// ─── 希望とメニューの系統 ────────────────────────────────────
+
+const withWishes = (doc: SeatingDocument, wishes: SeatingWishes): SeatingDocument => ({ ...doc, wishes });
+
+export interface WishInput { kind: WishKind; exhibitor: string; partner?: string; note?: string }
+
+export const setWishes = (
+    doc: SeatingDocument, input: { add?: WishInput[]; remove?: string[]; noActionNeeded?: string[]; separateMm?: number },
+): Change => {
+    let wishes = doc.wishes;
+    const done: string[] = [];
+    if (input.remove?.length) {
+        const known = new Set(wishes.list.map(w => w.id));
+        const unknown = input.remove.filter(id => !known.has(id));
+        if (unknown.length) throw new SeatingInputError(`希望 ${unknown.join('、')} はありません。list_seating_needs の id を渡してください`);
+        wishes = removeWishes(wishes, input.remove);
+        done.push(`希望を${input.remove.length}件取り消し`);
+    }
+    const added = (input.add ?? []).map(w => {
+        const a = findExhibitor(doc, w.exhibitor);
+        const b = w.partner ? findExhibitor(doc, w.partner) : undefined;
+        if (needsPartner(w.kind) && !b) throw new SeatingInputError(`${a.name} の希望に、相手（partner）がありません`);
+        if (a.id === b?.id) throw new SeatingInputError(`${a.name} の相手が本人になっています`);
+        const wish = { kind: w.kind, a: refOf(a), b: needsPartner(w.kind) && b ? refOf(b) : undefined, note: w.note?.trim().slice(0, 200) || undefined };
+        wishes = addWish(wishes, wish);
+        return wishText(wish);
+    });
+    if (added.length) done.push(`希望を登録（${names(added, 20)}）`);
+    if (input.noActionNeeded?.length) {
+        const people = input.noActionNeeded.map(n => findExhibitor(doc, n));
+        wishes = settle(wishes, people.map(refOf));
+        done.push(`${names(people.map(b => b.name))} は対応不要に`);
+    }
+    if (input.separateMm !== undefined) {
+        wishes = { ...wishes, separateMm: input.separateMm };
+        done.push(`似たメニューを離す距離を${input.separateMm / 1000}mに`);
+    }
+    if (!done.length) throw new SeatingInputError('変える項目がありません');
+    return { doc: withWishes(doc, wishes), summary: `${done.join('、')}しました` };
+};
+
+/** 系統を決める。genres が null なら、自動の読み取りに戻す */
+export const setGenres = (
+    doc: SeatingDocument, input: { items?: { exhibitor: string; genres: string[] | null }[]; looseGenres?: string[] },
+): Change => {
+    const done: string[] = [];
+    const changed = (input.items ?? []).map(({ exhibitor, genres }) => {
+        const next: Booth = { ...findExhibitor(doc, exhibitor), genres: genres ? cleanGenres(genres) : undefined };
+        done.push(`${next.name}=${genresOf(next).join('・') || 'なし'}`);
+        return next;
+    });
+    let summary = done.length ? `メニューの系統を決めました: ${names(done, 20)}` : '';
+    let next = withBooths(doc, replace(doc.booths, ...changed));
+    if (input.looseGenres) {
+        const looseGenres = cleanGenres(input.looseGenres);
+        next = withWishes(next, { ...next.wishes, looseGenres });
+        summary += `${summary && '。'}離さなくてよい系統: ${looseGenres.join('・') || 'なし'}`;
+    }
+    if (!summary) throw new SeatingInputError('変える項目がありません');
+    return { doc: next, summary };
+};
+
+/** もう座っている人も含めて、希望と似たメニューに合わせて席を入れ替える。keep の席は動かさない */
+export const arrangeByWishes = (
+    doc: SeatingDocument, options: Partial<ArrangeInput> = {}, keep: string[] = [],
+): Change & { moves: SeatMove[] } => {
+    const kept = new Set(keep.map(number => findSeat(doc, number).id));
+    const { booths, moves } = arrangeSeats(doc, { ...options, movable: b => !kept.has(b.id) });
+    const next = withBooths(doc, booths);
+    const before = wishScore(doc), after = wishScore(next);
+    const score = after.total ? `席の希望は${after.total}件中${after.ok}件かなっています${after.ok !== before.ok ? `（前は${before.ok}件）` : ''}` : '';
+    return {
+        doc: next, moves,
+        summary: moves.length
+            ? [`${moves.length}人の席を替えました（${names(moves.map(v => `${v.name} ${v.from ?? '番号なし'}→${v.to ?? '番号なし'}`), 20)}）`, score].filter(Boolean).join('。')
+            : ['入れ替えで良くなるところはありません', score].filter(Boolean).join('。'),
+    };
 };
 
 // ─── 席を1つずつ直す ─────────────────────────────────────────

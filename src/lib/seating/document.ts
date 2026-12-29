@@ -1,5 +1,5 @@
 import {
-    Booth, DEFAULT_DIMENSIONS, DimensionSettings, Entrance, Outlet, SaveFile, VenueSize,
+    Booth, DEFAULT_DIMENSIONS, DEFAULT_WISHES, DimensionSettings, Entrance, Outlet, SaveFile, SeatingWishes, VenueSize,
 } from '@/types/layout';
 import { getBoothGridBounds } from '@/utils/boothGeometry';
 import { matchKey } from '@/utils/csvParser';
@@ -10,6 +10,7 @@ export type SeatingDocument = SaveFile & {
     dimensions: DimensionSettings;
     entrances: Entrance[];
     outlets: Outlet[];
+    wishes: SeatingWishes;
 };
 
 export const DEFAULT_VENUE: VenueSize = { cols: 50, rows: 50 };
@@ -26,6 +27,7 @@ export const toDocument = (file: SaveFile | null | undefined, title = ''): Seati
     outlets: file?.outlets ?? [],
     venue: file?.venue ?? DEFAULT_VENUE,
     dimensions: { ...DEFAULT_DIMENSIONS, ...file?.dimensions },
+    wishes: { ...DEFAULT_WISHES, ...file?.wishes },
 });
 
 /** 画面とAIの両方に、そのまま見せてよいエラー */

@@ -312,6 +312,7 @@ export function AdminBanner({ admin }: { admin: AdminSync }) {
                         {diff.added.length > 0 && <> 追加: {listNames(diff.added)}。</>}
                         {diff.removed.length > 0 && <> 取り消し: {listNames(diff.removed)}。</>}
                         {diff.updated.length > 0 && <> 内容の変更: {listNames(diff.updated)}。</>}
+                        {diff.menus > 0 && <> 出展メニュー: {diff.menus}件。</>}
                     </>
                 )}>
                     <button type="button" onClick={admin.applyApplicants} className="btn btn-primary">反映する</button>
@@ -348,7 +349,7 @@ export function AdminApplicantsPanel({ admin }: { admin: AdminSync }) {
             <p className="hint mb-2">
                 {applicants
                     ? `申込データは${applicants.length}件です。${diff
-                        ? `追加${diff.added.length}件、取り消し${diff.removed.length}件、内容の変更${diff.updated.length}件をまだ反映していません。`
+                        ? `追加${diff.added.length}件、取り消し${diff.removed.length}件、内容の変更${diff.updated.length + diff.menus}件をまだ反映していません。`
                         : '配置に反映済みです。'}`
                     : 'スプレッドシートの「申込データ」から読み込みます。'}
                 反映しても、ほかの人の席は動きません。

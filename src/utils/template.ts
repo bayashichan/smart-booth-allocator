@@ -64,7 +64,7 @@ export const seatTypeKey = (b: Booth): string =>
 
 /** 席から離れた、未配置の出展者。大きさは座っていた席ではなく、申し込んだものに戻す */
 const toWaiting = (b: Booth): Booth => ({
-    ...b, isPlaced: false, slotZone: undefined, slotType: undefined,
+    ...b, isPlaced: false, slotZone: undefined, slotType: undefined, fixed: undefined,
     ...(b.applicant ? { size: parseSize(b.applicant.boothName), sizeMm: undefined } : {}),
 });
 
@@ -330,6 +330,9 @@ export const fillSlot = (slot: Booth, ex: Booth, keepSlotNumber: boolean): Booth
     chairs: ex.chairs,
     options: ex.options,
     note: ex.note,
+    menu: ex.menu,
+    genres: ex.genres,
+    fixed: undefined,
     color: ex.color,
     strokeColor: ex.strokeColor,
     fillColor: ex.fillColor,
@@ -353,6 +356,7 @@ export const assignToSlot = (booths: Booth[], slotId: string, exhibitorId: strin
 /** 席から出展者を外した、空席 */
 export const emptySlotOf = (b: Booth): Booth => ({
     ...b, name: '空き', category: 'その他', chairs: undefined, options: undefined, note: undefined,
+    menu: undefined, genres: undefined, fixed: undefined,
     color: undefined, strokeColor: undefined, fillColor: undefined, textColor: undefined,
     applicantKey: undefined, applicant: undefined, boothType: b.slotType ?? b.boothType, slotType: undefined,
     preferences: { wall: b.slotZone === 'wall' }, isEmptySlot: true,
@@ -372,6 +376,24 @@ export const vacateSlot = (booths: Booth[], slotId: string): Booth[] => {
     return [...booths.map(x => (x.id === slotId ? emptySlotOf(b) : x)), exhibitorOf(b)];
 };
 
+/**
+ * 2つの席の中身を入れ替える。位置と大きさは席のもの。相手が未配置の人なら、その人を座らせて、いまの人を未配置に戻す。
+ * 席番号は、テンプレートでつくった席なら席に残し、シートの番号で取り込んだブースなら人に付いていく。
+ */
+export const swapOccupants = (booths: Booth[], aId: string, bId: string): Booth[] => {
+    const a = booths.find(b => b.id === aId), b = booths.find(x => x.id === bId);
+    if (!a || !b || a === b || (a.isPlaced === false && b.isPlaced === false)) return booths;
+    if (a.isPlaced === false) return swapOccupants(booths, bId, aId);
+    const put = (seat: Booth, person: Booth) => (person.isEmptySlot
+        ? emptySlotOf(seat)
+        : fillSlot(emptySlotOf(seat), person, !!(seat.isEmptySlot || seat.slotZone || seat.slotType)));
+    if (b.isPlaced === false) {
+        const next = booths.filter(x => x !== b).map(x => (x === a ? put(a, b) : x));
+        return a.isEmptySlot ? next : [...next, exhibitorOf(a)];
+    }
+    return booths.map(x => (x === a ? put(a, b) : x === b ? put(b, a) : x));
+};
+
 export interface AssignOptions {
     /** 同じカテゴリを隣り合わせにまとめる */
     groupByCategory: boolean;
@@ -381,6 +403,10 @@ export interface AssignOptions {
     wallPreference: boolean;
     /** 席番号は席（テンプレート）の番号を使う */
     keepSlotNumber: boolean;
+    /** 隣・近く・離すなどの希望に合わせる */
+    followWishes: boolean;
+    /** 似たメニューの人どうしを離す */
+    separateMenus: boolean;
     /** カテゴリの並び順（AI の指示で変えられる） */
     categoryOrder?: string[];
 }
@@ -390,6 +416,8 @@ export const DEFAULT_ASSIGN_OPTIONS: AssignOptions = {
     powerNearOutlet: true,
     wallPreference: true,
     keepSlotNumber: true,
+    followWishes: true,
+    separateMenus: true,
 };
 
 /**
